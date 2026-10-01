@@ -1,0 +1,43 @@
+[package]
+name = "fenriir-capi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description.workspace = true
+license.workspace = true
+publish = false
+
+[package.metadata.capi.header]
+name = "fenriir"
+subdirectory = "fenriir"
+
+[package.metadata.capi.pkg_config]
+name = "fenriir"
+filename = "fenriir"
+strip_include_path_components = 1
+
+[package.metadata.capi.library]
+name = "fenriir"
+
+[lib]
+name = "fenriir"
+crate-type = ["rlib", "cdylib", "staticlib"]
+
+[features]
+default = ["std", "lz4-exact"]
+std = ["fenriir-core/std", "serde/std", "serde_json/std"]
+lz4-exact = ["fenriir-core/lz4-exact"]
+capi = []
+
+[dependencies]
+fenriir-core = { package = "fenriir", path = "..", default-features = false, features = ["serde"] }
+serde = { version = "1.0.230", default-features = false, features = [
+    "alloc",
+    "derive",
+] }
+serde_json = { version = "1.0.157", default-features = false, features = [
+    "alloc",
+] }
+
+[lints]
+workspace = true

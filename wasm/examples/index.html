@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Rename a Wolf map event</title>
+<label>Archive <input type="file" accept=".wolf" disabled></label>
+<label>First event name <input type="text" value="Opening" required></label>
+<button disabled>Repack</button>
+<output>Loading…</output>
+<script type="module">
+import init, { Archive, Decoded, FileType, classify, dump } from "../pkg/fenriir_wasm.js";
+
+const [source, name] = document.querySelectorAll("input");
+const button = document.querySelector("button");
+const status = document.querySelector("output");
+await init();
+status.value = "Ready";
+source.disabled = false;
+source.onchange = () => { button.disabled = !source.files.length; };
+button.onclick = async () => {
+    if (!name.reportValidity()) return;
+    let archive;
+    try {
+        archive = new Archive(new Uint8Array(await source.files[0].arrayBuffer()));
+        for (const [index, entry] of archive.entries().entries()) {
+            if (classify(entry.pathLossy) !== FileType.Map) continue;
+            const decoded = new Decoded(archive.read(index), FileType.Map);
+            try {
+                const map = decoded.parse();
+                if (!map.events.length) continue;
+                const event = map.events[0];
+                status.value = entry.pathLossy + ": " + event.name + " → " + name.value;
+                event.name = name.value;
+                const bytes = dump(map, FileType.Map, { wasEncrypted: decoded.wasEncrypted });
+                const builder = archive.rebuild();
+                builder.replace(entry.path, decoded.encode(bytes));
+                const link = document.createElement("a");
+                link.href = URL.createObjectURL(new Blob([builder.finish()]));
+                link.download = "edited.wolf";
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+                return;
+            } finally {
+                decoded.free();
+            }
+        }
+        status.value = "No map events found";
+    } catch (error) {
+        status.value = String(error);
+    } finally {
+        archive?.free();
+    }
+};
+</script>
+</html>

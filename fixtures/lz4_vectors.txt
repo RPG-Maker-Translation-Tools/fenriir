@@ -1,0 +1,6 @@
+# LZ4 block vectors, from the reference LZ4_compress_default (lz4.c),
+# which is what Wolf uses to compress its data files.
+# Per record: u32 rawLen, u32 pressedLen, raw bytes, pressed bytes.
+# Samples, in order: empty, tiny(4), incompressible fill(4096,0xC0DE),
+# repetitive(8192), one_long_run(70000 x 0x5A), mixed(9000).
+lz4                         98892 bytes

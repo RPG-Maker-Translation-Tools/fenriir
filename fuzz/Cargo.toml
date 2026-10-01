@@ -1,0 +1,54 @@
+[package]
+name = "fenriir-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[[bin]]
+name = "archive"
+path = "fuzz_targets/archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "codec"
+path = "fuzz_targets/codec.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wolf"
+path = "fuzz_targets/wolf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pro"
+path = "fuzz_targets/pro.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "capi"
+path = "fuzz_targets/capi.rs"
+test = false
+doc = false
+bench = false
+
+[dependencies]
+afl = "0.19.2"
+fenriir = { path = ".." }
+fenriir_capi = { package = "fenriir-capi", path = "../capi" }
+lz4_flex = { version = "0.14.2", default-features = false, features = [
+    "alloc",
+] }
+serde_json = { version = "1.0.157", default-features = false, features = [
+    "alloc",
+] }
+
+[lints]
+workspace = true

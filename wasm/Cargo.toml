@@ -1,0 +1,50 @@
+[package]
+name = "fenriir-wasm"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://github.com/RPG-Maker-Translation-Tools/fenriir/tree/main/wasm"
+keywords = ["wolf-rpg", "dxa", "dxlib", "wasm", "parser"]
+publish = false
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = [
+    "-O3",
+    "--converge",
+    "--low-memory-unused",
+    "--strip-producers",
+    "--enable-bulk-memory",
+    "--enable-nontrapping-float-to-int",
+    "--enable-sign-ext",
+    "--enable-mutable-globals",
+    "--enable-multivalue",
+    "--enable-reference-types",
+]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["lz4-exact"]
+lz4-exact = ["fenriir/lz4-exact"]
+
+[dependencies]
+fenriir = { package = "fenriir", path = "..", default-features = false, features = [
+    "serde",
+    "std",
+] }
+js-sys = "0.3.107"
+serde = { version = "1.0.230", features = ["derive"] }
+serde-wasm-bindgen = "0.6.5"
+wasm-bindgen = "0.2.130"
+
+[dev-dependencies]
+wasm-bindgen-test = "0.3.80"
+
+[lints]
+workspace = true
