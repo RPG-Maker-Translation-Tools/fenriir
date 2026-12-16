@@ -60,10 +60,17 @@ jobs:
           cbindgen --config capi/cbindgen.toml --crate fenriir-capi --output target/capi/fenriir/fenriir.h
           cc -std=c11 -Wall -Wextra -Werror -Itarget/capi capi/tests/c_api.c target/release/libfenriir.a -lpthread -ldl -lm -o target/capi/c_api
           target/capi/c_api
+      # Catches an example that no step below builds.
+      - name: Compile every C example
+        run: |
+          mkdir -p target/capi
+          for src in capi/examples/*.c; do
+            cc -std=c17 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -Itarget/capi -Icapi/examples -c "$src" -o "target/capi/$(basename "$src" .c).o"
+          done
       - name: C test against the library without std
         run: |
           cargo build --release --locked -p fenriir-capi --no-default-features --features lz4-exact --target-dir target/nostd
-          cc -std=c11 -Wall -Wextra -Werror -Itarget/capi capi/tests/c_api.c target/nostd/release/libfenriir.a -lpthread -ldl -lm -o target/capi/c_api_nostd
+          cc -std=c11 -Wall -Wextra -Werror -DFENRIIR_NO_STD -Itarget/capi capi/tests/c_api.c target/nostd/release/libfenriir.a -lpthread -ldl -lm -o target/capi/c_api_nostd
           target/capi/c_api_nostd
       - name: C test against the installed library
         run: |
@@ -72,6 +79,86 @@ jobs:
           export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
           cc -std=c11 -Wall -Wextra -Werror $(pkg-config --cflags fenriir) capi/tests/c_api.c $(pkg-config --libs fenriir) -o "$RUNNER_TEMP/capi_installed"
           LD_LIBRARY_PATH="$PREFIX/lib" "$RUNNER_TEMP/capi_installed"
+
+  python-musl:
+    name: Python wheel (musl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: PyO3/maturin-action@v1
+        with:
+          maturin-version: '1.16.0'
+          target: x86_64-unknown-linux-musl
+          manylinux: musllinux_1_2
+          args: --locked --manifest-path python/Cargo.toml --profile python-dev --out wheels
+      - name: Verify musl wheel on Alpine
+        run: |
+          python -m pip install abi3audit
+          abi3audit --strict --report wheels/*.whl
+          docker run --rm -v "$PWD:/io:ro" -w /io python:3.13-alpine \
+            sh -ec 'python -m pip install --no-index wheels/*-musllinux_1_2_x86_64.whl && python -m unittest discover -s python/tests'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-python-x86_64-unknown-linux-musl
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  python:
+    name: Python wheel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - run: python -m compileall -q python/examples
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          maturin-version: '1.16.0'
+          manylinux: '2_28'
+          target: x86_64
+          args: --manifest-path python/Cargo.toml --locked --profile python-dist --interpreter ${{ runner.os == 'Windows' && 'python' || 'python3.10' }} --out wheels
+      - name: Check stable ABI and test the same installed wheel on each CPython
+        shell: bash
+        run: |
+          python -m pip install uv
+          uvx abi3audit --strict --report wheels/*.whl
+          interpreter=.venv/bin/python
+          if [[ "$RUNNER_OS" == Windows ]]; then interpreter=.venv/Scripts/python.exe; fi
+          for minor in 10 11 12 13 14 15; do
+            uv venv --clear --python "3.$minor" .venv
+            uv pip install --python "$interpreter" --no-index wheels/*.whl
+            "$interpreter" -m unittest discover -s python/tests -v
+          done
+      - name: Test on the glibc 2.28 baseline
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -v "$PWD:/io:ro" -w /io quay.io/pypa/manylinux_2_28_x86_64 \
+            bash -ec 'export PATH=/opt/python/cp310-cp310/bin:$PATH
+              python -m pip install --no-index wheels/*.whl
+              python -m unittest discover -s python/tests'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-python-${{ matrix.os }}
+          path: wheels/*.whl
+          if-no-files-found: error
 
   wasm:
     runs-on: ubuntu-24.04
@@ -104,6 +191,9 @@ jobs:
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' chrome.log
       - run: wasm-pack build --release --target nodejs --out-dir pkg-node wasm --locked
       - run: node --test wasm/tests/node.mjs
+      - name: Compile every Node.js example
+        shell: bash
+        run: for file in wasm/examples/*.mjs; do node --check "$file"; done
       - uses: taiki-e/install-action@v2
         with:
           tool: cbindgen
@@ -112,7 +202,8 @@ jobs:
         run: |
           node - "$RUNNER_TEMP/example.wolf" <<'JS'
           const fs = require('node:fs');
-          const { Builder, Generation, keyFor } = require('./wasm/pkg-node/fenriir_wasm.js');
+          const api = require('./wasm/pkg-node/fenriir_wasm.js');
+          const { Builder, Generation, keyFor } = api;
           const builder = new Builder(Generation.V8);
           builder.setKey(keyFor(0x14b).key);
           builder.setCryptVersion(0x14b);
@@ -126,10 +217,33 @@ jobs:
           });
           builder.insert(Buffer.from('example.bin'), payload);
           builder.insert(Buffer.from('MapData/Map001.mps'), fs.readFileSync('fuzz/seeds/map.mps'));
+          // These commands supply the dictionary for the bundled WolfX asset.
+          const decoded = new api.Decoded(fs.readFileSync('fuzz/seeds/CommonEvent.dat'), api.FileType.CommonEvent);
+          const common = decoded.parse();
+          for (const [code, args, string_args] of [[122, [5], ['magic_word']], [121, [7, 4242], []], [1000, [7], ['Picture', 'my_wolfx_key']]]) {
+            common.events[0].commands.push({kind: {code}, args, string_args, indent: 0, move_route: null, terminator: 0, v35_unknown: ''});
+          }
+          builder.insert(Buffer.from('BasicData/CommonEvent.dat'), decoded.encode(api.dump(common, api.FileType.CommonEvent)));
           fs.writeFileSync(process.argv[2], builder.finish());
+
+          const carrier = Buffer.alloc(256 * 96);
+          for (let i = 0; i < carrier.length; i++) carrier[i] = i;
+          carrier[0] = 0xa0;
+          carrier[19] = 17;
+          const pro = new Builder(Generation.V8);
+          pro.setKey(api.proDxarcKey(carrier).key);
+          pro.insert(Buffer.from('note'), Buffer.from('test'));
+          fs.writeFileSync(process.env.RUNNER_TEMP + '/Game.wolf', carrier);
+          fs.writeFileSync(process.env.RUNNER_TEMP + '/BasicData.wolf', pro.finish());
           JS
-          node wasm/examples/roundtrip.cjs "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/node.wolf"
-          cmp "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/node.wolf"
+          node wasm/examples/primitives.mjs
+          node wasm/examples/basic.mjs "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/node-basic.wolf"
+          ! cmp -s "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/node-basic.wolf"
+          mkdir -p "$RUNNER_TEMP/check"
+          cp "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/check/Data.wolf"
+          node wasm/examples/fixture_check.mjs "$RUNNER_TEMP/check"
+          node wasm/examples/to_json.mjs "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/node.json"
+          jq -e '.entryCount == 3' "$RUNNER_TEMP/node.json"
           cbindgen --config capi/cbindgen.toml --output "$RUNNER_TEMP/fenriir/fenriir.h" capi
           for variant in std nostd; do
             flags=()
@@ -142,18 +256,69 @@ jobs:
             cargo build --release --locked -p fenriir-capi --target-dir "$dir" "${flags[@]}"
             library="$dir/release/libfenriir.a"
             clang -std=c17 "${defines[@]}" -I "$RUNNER_TEMP" capi/examples/to_json.c capi/examples/yyjson/yyjson.c "$library" -lpthread -ldl -lm -o "$dir/to_json"
-            # The round-trip example uses std-only filename classification.
+            # The game folder API is std-only.
             if [[ "$variant" == std ]]; then
-              clang -std=c17 "${defines[@]}" -I "$RUNNER_TEMP" capi/examples/roundtrip.c capi/examples/yyjson/yyjson.c "$library" -lpthread -ldl -lm -o "$dir/roundtrip"
-              "$dir/roundtrip" "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/c-$variant.wolf"
-              cmp "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/c-$variant.wolf"
-              node wasm/examples/roundtrip.cjs "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/node-edit.wolf" "" Opening
-              "$dir/roundtrip" "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/c-edit.wolf" "" Opening
-              cmp "$RUNNER_TEMP/node-edit.wolf" "$RUNNER_TEMP/c-edit.wolf"
-              ! cmp -s "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/c-edit.wolf"
+              clang -std=c17 "${defines[@]}" -I "$RUNNER_TEMP" capi/examples/fixture_check.c "$library" -lpthread -ldl -lm -o "$dir/fixture_check"
+              clang -std=c17 "${defines[@]}" -I "$RUNNER_TEMP" capi/examples/basic.c capi/examples/yyjson/yyjson.c "$library" -lpthread -ldl -lm -o "$dir/basic"
+              "$dir/basic" "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/c-basic.wolf"
+              cmp "$RUNNER_TEMP/node-basic.wolf" "$RUNNER_TEMP/c-basic.wolf"
+              "$dir/fixture_check" "$RUNNER_TEMP/check"
             fi
             "$dir/to_json" "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/$variant.json"
-            jq -e '.entryCount == 2' "$RUNNER_TEMP/$variant.json"
+            jq -e '.entryCount == 3' "$RUNNER_TEMP/$variant.json"
+          done
+      - name: Run Rust, Node and C examples with the generated game
+        shell: bash
+        run: |
+          game="$RUNNER_TEMP/game"
+          mkdir -p "$game" "$RUNNER_TEMP/pack-c" "$RUNNER_TEMP/pack-node"
+          cp "$RUNNER_TEMP/example.wolf" "$game/Data.wolf"
+          touch "$game/Game.exe"
+          out=target/c-example-std
+          for name in unpack edit_title repack wolfx pro inspect dump_text save primitives; do
+            clang -std=c17 -Wall -Wextra -Werror -I "$RUNNER_TEMP" -I capi/examples "capi/examples/$name.c" capi/examples/yyjson/yyjson.c "$out/release/libfenriir.a" -lpthread -ldl -lm -o "$out/$name"
+          done
+          cargo build --locked -p fenriir --all-features --examples
+          rust=target/debug/examples
+          "$rust/primitives"
+          "$rust/basic" "$game/Data.wolf" "$RUNNER_TEMP/rust-basic.wolf"
+          "$rust/fixture_check" "$game"
+          "$rust/to_json" "$game/Data.wolf" "$RUNNER_TEMP/rust.json"
+          "$rust/unpack" "$game" "$RUNNER_TEMP/unpacked-rust"
+          "$rust/edit_title" fuzz/seeds/Game.dat "$RUNNER_TEMP/title-rust.dat"
+          "$rust/repack" "$game/Data.wolf" example.bin fuzz/seeds/Game.dat "$RUNNER_TEMP/repack-rust.wolf"
+          "$rust/inspect" "$game"
+          "$rust/dump_text" "$game"
+          "$rust/save" fuzz/seeds/SaveData01.sav
+          "$rust/pro" "$RUNNER_TEMP/Game.wolf" "$RUNNER_TEMP/BasicData.wolf"
+          "$out/pro" "$RUNNER_TEMP/Game.wolf" "$RUNNER_TEMP/BasicData.wolf"
+          node wasm/examples/pro.mjs "$RUNNER_TEMP/Game.wolf" "$RUNNER_TEMP/BasicData.wolf"
+          "$rust/wolfx" "$game" fuzz/seeds/x.wolfx "$RUNNER_TEMP/asset-rust"
+          "$out/wolfx" "$game" fuzz/seeds/x.wolfx "$RUNNER_TEMP/asset-c"
+          node wasm/examples/wolfx.mjs "$game/Data.wolf" fuzz/seeds/x.wolfx "$RUNNER_TEMP/asset-node"
+          cmp "$RUNNER_TEMP/asset-rust" "$RUNNER_TEMP/asset-c"
+          cmp "$RUNNER_TEMP/asset-rust" "$RUNNER_TEMP/asset-node"
+          "$out/primitives"
+          "$out/unpack" "$game" "$RUNNER_TEMP/unpacked-c"
+          "$out/edit_title" fuzz/seeds/Game.dat "$RUNNER_TEMP/title-c.dat"
+          "$out/repack" "$game/Data.wolf" example.bin fuzz/seeds/Game.dat "$RUNNER_TEMP/repack-c.wolf"
+          "$out/save" fuzz/seeds/SaveData01.sav
+          "$out/inspect" "$game"
+          "$out/dump_text" "$game"
+          clang -std=c17 -Wall -Wextra -Werror -I "$RUNNER_TEMP" -I capi/examples tools/pack_fixtures.c "$out/release/libfenriir.a" -lpthread -ldl -lm -o "$out/pack_fixtures"
+          "$out/pack_fixtures" "$RUNNER_TEMP/pack-c"
+          node wasm/examples/unpack.mjs "$game/Data.wolf" "$RUNNER_TEMP/unpacked-node"
+          node wasm/examples/edit_title.mjs fuzz/seeds/Game.dat "$RUNNER_TEMP/title-node.dat"
+          node wasm/examples/repack.mjs "$game/Data.wolf" example.bin fuzz/seeds/Game.dat "$RUNNER_TEMP/repack-node.wolf"
+          node wasm/examples/inspect.mjs "$game/Data.wolf"
+          node wasm/examples/save.mjs fuzz/seeds/SaveData01.sav
+          node wasm/examples/dump_text.mjs "$game/Data.wolf"
+          node tools/pack_fixtures.mjs "$RUNNER_TEMP/pack-node"
+          cmp "$RUNNER_TEMP/title-c.dat" "$RUNNER_TEMP/title-node.dat"
+          cmp "$RUNNER_TEMP/repack-c.wolf" "$RUNNER_TEMP/repack-node.wolf"
+          for generation in 5 6 8; do
+            cmp "fixtures/pack_v$generation.bin" "$RUNNER_TEMP/pack-c/pack_v$generation.bin"
+            cmp "fixtures/pack_v$generation.bin" "$RUNNER_TEMP/pack-node/pack_v$generation.bin"
           done
       - run: wasm-pack build --release --target web wasm --locked
       - name: Load browser example
@@ -258,6 +423,13 @@ jobs:
       - run: cargo clippy --locked -p fenriir --lib --all-features -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo package --locked -p fenriir
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+      - name: Check Python coverage of the public Rust API
+        run: |
+          cargo rustdoc --locked -p fenriir --lib --all-features -- -Z unstable-options --output-format json
+          python3 python/tests/api.py target/doc/fenriir.json
 
   features:
     runs-on: ubuntu-24.04
@@ -290,7 +462,7 @@ jobs:
           toolchain: '1.88'
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --locked --lib -p fenriir -p fenriir-capi --all-features
+      - run: cargo check --locked --lib -p fenriir -p fenriir-capi -p fenriir-python --all-features
       - run: cargo check --locked --lib -p fenriir --no-default-features
       - run: cargo check --locked --release --lib -p fenriir-capi --no-default-features
       - run: cargo check --locked --lib -p fenriir-wasm --target wasm32-unknown-unknown --all-features
@@ -377,7 +549,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked -p fenriir --all-features --examples
+      - run: cargo build --locked -p fenriir --all-features --example pack_fixtures
       - shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/fenriir-examples/fixtures"

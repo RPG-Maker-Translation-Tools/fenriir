@@ -1,11 +1,21 @@
-//! The 768-byte keystream table that guards Wolf 3.31+ archives, and the header-address
-//! scrambling that goes with it.
+//! Transform Wolf archive chunks with a shared key table. Initialize [`special_key`]
+//! with [`init_key`] once, then pass each chunk's starting position and the same
+//! crypt version to [`apply`].
 //!
-//! [`init_key`] turns the 15 password bytes stashed in a DXA header's `Reserve` field into a
-//! [`SpecialKey`]; [`apply`] then XORs file data against it. Which variant runs is decided by
-//! [`crate::crypt::is_v35`] and by `other`, a flag that upstream threads through
-//! unexplained - it selects a different password digest and enables a second, salt-driven
-//! substitution pass over the finished table.
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
+//! For whole files, use [`Decoded::load`](crate::rpg::coder::Decoded::load) and [`dxa::detect::open`](crate::dxa::detect::open).
+//!
+//! ```
+//! use fenriir::crypt::keystream;
+//!
+//! let mut key = keystream::special_key();
+//! keystream::init_key(&mut key, 331, b"examplepassword", None, false, b"demo");
+//! let mut chunk = *b"example";
+//! keystream::apply(&key, &mut chunk, 64, 331);
+//! keystream::apply(&key, &mut chunk, 64, 331);
+//! assert_eq!(&chunk, b"example");
+//! ```
 
 use crate::{
     crypt::{
@@ -106,6 +116,7 @@ pub fn calc_salt(s: &[u8]) -> [u8; SALT_SIZE] {
 ///
 /// The C++ finishes the `other` path by running [`apply`] over the caller's data; that step is
 /// left to the caller here, so this function does one thing.
+#[allow(clippy::too_many_lines)]
 pub fn init_key(
     key: &mut SpecialKey,
     crypt_version: u16,

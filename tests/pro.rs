@@ -1,21 +1,3 @@
-//! Wolf Pro key recovery and unprotect.
-//!
-//! Wolf Pro key recovery and unprotect, checked by what they must satisfy. There is no Wolf Pro
-//! game in this repository and no reference implementation to compare a recovered key against -
-//! what shows a key is right is a real Pro game opening with it.
-
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::cast_possible_wrap,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::cast_sign_loss,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 use fenriir::{
     crypt::datadecrypt,
     error::ProError,
@@ -383,4 +365,49 @@ fn unprotect_v1_dat_game_dat_swaps_and_updates_size() {
     // Byte 6 and 9 were swapped from DEC_START
     assert_eq!(out[6], pro::DEC_START[9]);
     assert_eq!(out[9], pro::DEC_START[6]);
+}
+
+#[test]
+fn sha512_multi_block_padding_wraparound() {
+    use fenriir::crypt::sha512;
+
+    // 111 bytes fits in one 128-byte block (111 + 1 + 16 = 128); 112 bytes wraps into a second block.
+    let mut prev = sha512::hash(&[0x41u8; 111]);
+    for len in [112usize, 127, 128, 129, 256] {
+        let msg = vec![0x41u8; len];
+        let h = sha512::hash(&msg);
+        assert_ne!(h, prev, "len={len} collided with previous length");
+        assert_eq!(sha512::digest(&h).len(), sha512::DIGEST_LEN);
+        prev = h;
+    }
+    // Mutating the final byte of a 2-block message changes the digest.
+    let mut msg = vec![0x5Au8; 140];
+    let h1 = sha512::hash(&msg);
+    msg[139] ^= 1;
+    assert_ne!(h1, sha512::hash(&msg));
+}
+
+#[test]
+fn unprotect_v1_dat_common_event_and_other() {
+    let mut plain = vec![0x2Au8; 512];
+    plain[0xF..0xF + 4].copy_from_slice(&4u32.to_le_bytes());
+    plain[0x13..0x17].copy_from_slice(b"Key!");
+
+    let mut enc = plain.clone();
+    datadecrypt::v2_0::encrypt(&mut enc, [0x11, 0x22, 0x33]);
+    enc[0] = 0x11;
+    enc[3] = 0x22;
+    enc[9] = 0x33;
+
+    for kind in [unprotect::Kind::CommonEvent, unprotect::Kind::Other] {
+        let mut copy = enc.clone();
+        let (out, seed) = unprotect::v1_dat(&mut copy, kind).unwrap();
+        assert_eq!(seed, i32::from(b'K' as i8) as u32);
+        let mut want_head = pro::DEC_START;
+        if kind == unprotect::Kind::CommonEvent {
+            want_head[8] = 0x43;
+        }
+        assert_eq!(&out[..want_head.len()], &want_head);
+        assert_eq!(&out[want_head.len()..], &plain[0x17..]);
+    }
 }

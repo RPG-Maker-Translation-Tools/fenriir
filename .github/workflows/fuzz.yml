@@ -37,9 +37,6 @@ jobs:
         target: [archive, codec, wolf, pro, capi]
     env:
       FUZZ_WORK: ${{ github.workspace }}/fuzz-work
-      # The corpus is reused, so calibration can be quick and CmpLog can skip what it has already seen.
-      AFL_FAST_CAL: 1
-      AFL_CMPLOG_ONLY_NEW: 1
     steps:
       - uses: actions/checkout@v7
         with:

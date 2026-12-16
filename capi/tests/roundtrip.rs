@@ -1,14 +1,3 @@
-//! The round trip, through the C API: archive -> decoded file -> JSON -> bytes -> encoded file ->
-//! builder -> archive, and the same bytes come back.
-
-#![allow(
-    clippy::assert_is_empty,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 mod common;
 
 use common::*;
@@ -47,7 +36,7 @@ unsafe fn payload(decoded: *const FenriirDecoded) -> Vec<u8> {
     unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec()
 }
 
-// ------------------------------------------------------------------------------ decoded files
+
 
 #[test]
 fn an_old_encrypted_map_round_trips_through_json_to_its_original_bytes() {
@@ -286,7 +275,7 @@ fn the_stateless_decode_and_project_key_match_the_handle() {
     }
 }
 
-// ----------------------------------------------------------------------------------- commands
+
 
 #[test]
 fn commands_are_described_with_their_text_and_location() {
@@ -348,7 +337,7 @@ fn command_kinds_have_names() {
     }
 }
 
-// ----------------------------------------------------------------------------------- archives
+
 
 #[test]
 fn an_archive_repacks_to_itself_through_the_c_api_at_every_crypt_version() {
@@ -632,7 +621,7 @@ fn finishing_a_builder_consumes_it() {
     }
 }
 
-// ---------------------------------------------------------------------------------- detection
+
 
 #[test]
 fn detection_reports_the_key_and_the_crypt_version() {
@@ -1262,4 +1251,86 @@ fn wolf_error_codes_map_decrypt_bad_magic_truncated_trailing_and_malformed() {
         assert!(take(fenriir_to_json(bad_term.as_ptr(), bad_term.len(), MAP, &raw mut error)).is_empty());
         assert_eq!(error, FenriirError::WolfMalformed);
     }
+}
+
+
+
+#[test]
+fn a_save_round_trips_through_json_to_its_original_bytes() {
+    let raw = include_bytes!("../../fuzz/seeds/SaveData01.sav");
+    let mut error = slot();
+
+    unsafe {
+        let json = take(fenriir_save_to_json(raw.as_ptr(), raw.len(), &raw mut error));
+        assert_eq!(error, FenriirError::Ok);
+        let written = take(fenriir_save_from_json(json.as_ptr(), json.len(), &raw mut error));
+        assert_eq!(error, FenriirError::Ok);
+        assert_eq!(written, raw);
+        assert!(!take(fenriir_save_payload(raw.as_ptr(), raw.len(), &raw mut error)).is_empty());
+
+        // Error paths for save helpers.
+        assert!(take(fenriir_save_to_json(ptr::null(), 1, &raw mut error)).is_empty());
+        assert_eq!(error, FenriirError::NullArgument);
+        assert!(take(fenriir_save_from_json(ptr::null(), 1, &raw mut error)).is_empty());
+        assert_eq!(error, FenriirError::NullArgument);
+        assert!(take(fenriir_save_payload(ptr::null(), 1, &raw mut error)).is_empty());
+        assert_eq!(error, FenriirError::NullArgument);
+
+        let bad_json = b"not json";
+        assert!(
+            take(fenriir_save_from_json(
+                bad_json.as_ptr(),
+                bad_json.len(),
+                &raw mut error
+            ))
+            .is_empty()
+        );
+        assert_eq!(error, FenriirError::Json);
+
+        let short_save = [1u8; 4];
+        assert!(
+            take(fenriir_save_to_json(
+                short_save.as_ptr(),
+                short_save.len(),
+                &raw mut error
+            ))
+            .is_empty()
+        );
+        assert_eq!(error, FenriirError::WolfTruncated);
+        assert!(
+            take(fenriir_save_payload(
+                short_save.as_ptr(),
+                short_save.len(),
+                &raw mut error
+            ))
+            .is_empty()
+        );
+        assert_eq!(error, FenriirError::WolfTruncated);
+    }
+}
+
+#[test]
+fn database_decoded_to_json_rejects_mismatched_handle_types() {
+    let dat_bytes = include_bytes!("../../fuzz/seeds/database.pair");
+    // Use a minimal decoded map and project/dat swap check via decoded handles.
+    let mut error = slot();
+    unsafe {
+        let map_raw = include_bytes!("../../fuzz/seeds/map.mps");
+        let map = fenriir_decoded_load(map_raw.as_ptr(), map_raw.len(), MAP, -1, &raw mut error);
+        assert_eq!(error, FenriirError::Ok);
+
+        let proj_raw = include_bytes!("../../fuzz/seeds/database.pair");
+        let proj = fenriir_decoded_load(proj_raw.as_ptr(), proj_raw.len(), PROJECT, 0, &raw mut error);
+        assert_eq!(error, FenriirError::Ok);
+
+        assert!(take(fenriir_database_decoded_to_json(map, proj, &raw mut error)).is_empty());
+        assert_eq!(error, FenriirError::OutOfRange);
+
+        assert!(take(fenriir_database_decoded_to_json(proj, map, &raw mut error)).is_empty());
+        assert_eq!(error, FenriirError::OutOfRange);
+
+        fenriir_decoded_free(proj);
+        fenriir_decoded_free(map);
+    }
+    let _ = dat_bytes;
 }

@@ -1,6 +1,3 @@
-//! Models and helpers shared by the C API's tests: small, hand-built, and needing no game.
-#![allow(dead_code)]
-
 use fenriir_core::{
     crypt::datadecrypt::v2_0,
     dxa::{builder::Builder, detect::key_for, header::Generation},
@@ -37,10 +34,6 @@ pub fn bytes(text: &[u8]) -> Bytes<'static> {
 }
 
 /// The deterministic filler the vector harness uses.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 pub fn fill(len: usize, seed: u32) -> Vec<u8> {
     let mut s = seed;
     (0..len)
@@ -68,7 +61,7 @@ pub fn codec_records(fixture: &[u8]) -> Vec<(&[u8], &[u8])> {
     out
 }
 
-// ------------------------------------------------------------------------------------ models
+
 
 /// A 3x2 map with one event of one page holding the given commands.
 pub fn a_map_with(legacy: bool, commands: Vec<Command<'static>>) -> Map<'static> {
@@ -211,7 +204,7 @@ pub fn a_database() -> Database<'static> {
     }
 }
 
-// ------------------------------------------------------------------------------- wrapping
+
 
 /// A Wolf 2.x crypt header in front of an encrypted payload: seeds from header bytes 0, 3 and 9.
 pub fn wolf2_encrypt(header: &[u8], payload: &[u8]) -> Vec<u8> {
@@ -232,13 +225,9 @@ pub const PRO_LOOKALIKE_MAP_HEADER: [u8; 20] = [
 /// The same for common events, whose header is 10 bytes.
 pub const PRO_LOOKALIKE_EVENTS_HEADER: [u8; 10] = [0xF9, 0x50, 0x19, 0x79, 0x5A, 0x4B, 0x00, 0x75, 0x00, 0xE1];
 
-// ------------------------------------------------------------------------------- archives
+
 
 /// Files of sizes around the boundaries the whole-archive ciphers work in, compressible and not.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 pub fn archive_files() -> Vec<(String, Vec<u8>)> {
     let mut files = Vec::new();
     for len in [0, 1, 15, 16, 17, 63, 64, 65, 1000, 4097] {
@@ -261,7 +250,7 @@ pub fn wolf_archive(crypt_version: u16) -> Vec<u8> {
     builder.finish().expect("building")
 }
 
-// ------------------------------------------------------------------------------ game folders
+
 
 /// A temporary directory, removed when dropped.
 pub struct TempDir(std::path::PathBuf);

@@ -1,4 +1,9 @@
 //! Small conversions between Rust values and the JavaScript ones the API hands out.
+//!
+//! ```js
+//! const entry = archive.entries()[0];
+//! console.log(entry.pathLossy);
+//! ```
 
 use crate::error::{Failure, Result};
 use js_sys::{Array, Object, Reflect, Uint8Array};
@@ -22,7 +27,6 @@ pub fn bytes(bytes: &[u8]) -> JsValue {
 
 /// A number, for a size or an offset. Exact up to 2^53, and nothing a wasm32 address space can hold
 /// comes near that.
-#[allow(clippy::cast_precision_loss)]
 pub fn number(value: u64) -> JsValue {
     JsValue::from_f64(value as f64)
 }
@@ -34,7 +38,6 @@ pub fn maybe_number(value: Option<u64>) -> JsValue {
 
 /// An integer argument that arrived as a JavaScript number: finite, whole, and no larger than a
 /// number can hold exactly.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 pub fn integer(value: f64, what: &str) -> Result<u64> {
     if value.is_finite() && value >= 0.0 && value.fract() == 0.0 && value <= 9_007_199_254_740_991.0 {
         Ok(value as u64)
@@ -43,9 +46,26 @@ pub fn integer(value: f64, what: &str) -> Result<u64> {
     }
 }
 
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(typescript_type = "DumpOptions")]
+    pub type DumpOptionsParam;
+
+    #[wasm_bindgen(typescript_type = "Uint8Array[]")]
+    pub type ExtraKeysParam;
+}
+
 /// A list of `Uint8Array`s - candidate keys - as owned byte vectors. Absent means none.
-pub fn byte_arrays(list: Option<Array>) -> Result<Vec<Vec<u8>>> {
-    let Some(list) = list else { return Ok(Vec::new()) };
+pub fn byte_arrays(list: Option<ExtraKeysParam>) -> Result<Vec<Vec<u8>>> {
+    let Some(list) = list.map(JsValue::from) else {
+        return Ok(Vec::new());
+    };
+    if list.is_null() || list.is_undefined() {
+        return Ok(Vec::new());
+    }
+    let list = list
+        .dyn_into::<Array>()
+        .map_err(|_| Failure::invalid("extraKeys must be an array of Uint8Array"))?;
 
     list.iter()
         .map(|item| {

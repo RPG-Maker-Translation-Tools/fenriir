@@ -27,11 +27,11 @@ exclude = [
 ]
 
 [workspace]
-members = [".", "capi", "fuzz", "wasm"]
+members = [".", "capi", "fuzz", "python", "wasm"]
 resolver = "3"
 
 [workspace.package]
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 rust-version = "1.88.0"
 authors = ["savannstm <savannstm@gmail.com>"]
@@ -78,6 +78,34 @@ sha2 = "0.11.3"
 yaml_serde = "0.10.7"
 
 [[example]]
+name = "basic"
+required-features = ["std"]
+
+[[example]]
+name = "unpack"
+required-features = ["std"]
+
+[[example]]
+name = "edit_title"
+required-features = ["std"]
+
+[[example]]
+name = "repack"
+required-features = ["std"]
+
+[[example]]
+name = "wolfx"
+required-features = ["std"]
+
+[[example]]
+name = "pro"
+required-features = ["std"]
+
+[[example]]
+name = "to_json"
+required-features = ["std", "serde"]
+
+[[example]]
 name = "inspect"
 required-features = ["std"]
 
@@ -91,6 +119,7 @@ required-features = ["std"]
 
 [[example]]
 name = "pack_fixtures"
+path = "tools/pack_fixtures.rs"
 required-features = ["std"]
 
 [[example]]
@@ -115,6 +144,14 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+[profile.python-dev]
+inherits = "dev"
+panic = "unwind"
+
+[profile.python-dist]
+inherits = "release"
+panic = "unwind"
 
 [profile.size]
 inherits = "release"

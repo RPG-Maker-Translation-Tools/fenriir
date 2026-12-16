@@ -3,6 +3,10 @@
 //! An `Error` named `FenriirError`. Its `message` is the Rust error's own text, and its `code`
 //! says which failure it was - one code for every way the Rust crate can fail, spelled like the C
 //! API's error codes - so a caller can branch on it without parsing the message.
+//!
+//! ```js
+//! try { new api.Archive(bytes).free(); } catch (error) { console.error(error.code); }
+//! ```
 
 use fenriir::error::{DxaError, ProError, WolfError, WolfxError};
 use js_sys::{Error, Reflect};
@@ -43,10 +47,6 @@ impl Failure {
 }
 
 impl From<Failure> for JsValue {
-    #[allow(
-        clippy::use_self,
-        reason = "Keep the existing explicit API and format-oriented organization."
-    )]
     fn from(failure: Failure) -> Self {
         let error = Error::new(&failure.message);
         error.set_name("FenriirError");

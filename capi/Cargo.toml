@@ -27,10 +27,13 @@ crate-type = ["rlib", "cdylib", "staticlib"]
 default = ["std", "lz4-exact"]
 std = ["fenriir-core/std", "serde/std", "serde_json/std"]
 lz4-exact = ["fenriir-core/lz4-exact"]
+# `cargo-c` enables this feature and refuses a package without it.
 capi = []
 
 [dependencies]
-fenriir-core = { package = "fenriir", path = "..", default-features = false, features = ["serde"] }
+fenriir-core = { package = "fenriir", path = "..", default-features = false, features = [
+    "serde",
+] }
 serde = { version = "1.0.230", default-features = false, features = [
     "alloc",
     "derive",

@@ -1,26 +1,25 @@
-#include <fenriir/fenriir.h>
+#include "files.h"
 
 #include "yyjson/yyjson.h"
+#include <fenriir/fenriir.h>
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-/* A genuinely no_std fenriir-capi (--no-default-features) has no allocator of its own and needs
- * one registered with fenriir_set_allocator before any other allocating call - see the README's
- * "no_std" section. Building that variant needs an unstable Cargo flag
- * (-Zbuild-std=core,alloc with panic="abort"), which this example does not attempt; the default,
- * std-enabled build - what examples/README.md builds - already has an allocator, so none of this
- * runs unless FENRIIR_NO_STD is defined for a build that does supply one. */
+/* A no_std fenriir-capi (`cargo build --release --no-default-features -p fenriir-capi`) has no
+ * allocator of its own and needs one registered with fenriir_set_allocator before any other
+ * allocating call - see the README's "Runtime callbacks" section. The default, std-enabled build already has
+ * an allocator, so none of this runs unless FENRIIR_NO_STD is defined. */
 #ifdef FENRIIR_NO_STD
 static uint8_t* host_alloc(size_t size, size_t align) {
     if (size == 0) {
         size = 1;
     }
-    /* Plain malloc only guarantees alignof(max_align_t) - 16 bytes on every platform this example
-     * targets - so anything within that is a plain malloc; anything stricter goes through the
+    /* Plain malloc only guarantees _Alignof(max_align_t), so anything stricter goes through the
      * platform's aligned allocator (MSVC's UCRT has no standard aligned_alloc). */
-    if (align <= 16) {
+    if (align <= _Alignof(max_align_t)) {
         return (uint8_t*)malloc(size);
     }
 #if defined(_WIN32)
@@ -33,7 +32,7 @@ static uint8_t* host_alloc(size_t size, size_t align) {
 
 static void host_free(uint8_t* ptr, size_t size, size_t align) {
     (void)size;
-    if (align <= 16) {
+    if (align <= _Alignof(max_align_t)) {
         free(ptr);
         return;
     }
@@ -45,32 +44,13 @@ static void host_free(uint8_t* ptr, size_t size, size_t align) {
 }
 #endif /* FENRIIR_NO_STD */
 
-static uint8_t* read_file(const char* path, size_t* out_len) {
-    FILE* file = fopen(path, "rb");
-    if (!file) {
-        return NULL;
-    }
-    fseek(file, 0, SEEK_END);
-    long size = ftell(file);
-    fseek(file, 0, SEEK_SET);
-    if (size < 0) {
-        fclose(file);
-        return NULL;
-    }
-    uint8_t* buf = malloc((size_t)size ? (size_t)size : 1);
-    if (!buf) {
-        fclose(file);
-        return NULL;
-    }
-    size_t got = fread(buf, 1, (size_t)size, file);
-    fclose(file);
-    *out_len = got;
-    return buf;
-}
-
 /* Latin-1 -> UTF-8, one code point per input byte. Caller frees the result with free(). */
 static char* latin1_to_utf8(const uint8_t* data, size_t len, size_t* out_len) {
     char* buf = malloc((len * 2) + 1);
+    if (!buf) {
+        *out_len = 0;
+        return NULL;
+    }
     size_t width = 0;
     for (size_t idx = 0; idx < len; idx++) {
         uint8_t byte = data[idx];
@@ -94,6 +74,9 @@ static char* latin1_to_utf8(const uint8_t* data, size_t len, size_t* out_len) {
 static void add_bytes(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* key, const uint8_t* data, size_t len) {
     size_t utf8_len = 0;
     char* utf8 = latin1_to_utf8(data, len, &utf8_len);
+    if (!utf8) {
+        return;
+    }
     yyjson_mut_obj_add_strncpy(doc, obj, key, utf8, utf8_len);
     free(utf8);
 }
@@ -101,6 +84,21 @@ static void add_bytes(yyjson_mut_doc* doc, yyjson_mut_val* obj, const char* key,
 /* Read one file out of the archive and hand back what fenriir_to_json made of it, as a value
  * belonging to `doc` - or NULL if the entry is missing, unreadable, or not a kind this API turns
  * into JSON directly (a database needs both its halves, which this example does not chase down). */
+/* Case-insensitive ASCII match on the trailing path component `Game.dat`. */
+static bool is_game_dat(const uint8_t* name, size_t len) {
+    static const char suffix[] = "game.dat";
+    if (len < 8 || (len > 8 && name[len - 9] != '/' && name[len - 9] != '\\'))
+        return false;
+    for (size_t i = 0; i < 8; i++) {
+        uint8_t ch = name[len - 8 + i];
+        if (ch >= 'A' && ch <= 'Z')
+            ch += 'a' - 'A';
+        if (ch != (uint8_t)suffix[i])
+            return false;
+    }
+    return true;
+}
+
 static yyjson_mut_val*
 entry_to_json(yyjson_mut_doc* doc, FenriirArchive* archive, size_t index, FenriirFileType file_type) {
     FenriirError err = FENRIIR_ERROR_OK;
@@ -138,7 +136,9 @@ int main(int argc, char** argv) {
     }
 
 #ifdef FENRIIR_NO_STD
-    fenriir_set_allocator(host_alloc, host_free);
+    if (!fenriir_set_allocator(host_alloc, host_free)) {
+        return 1;
+    }
 #endif
 
     size_t len = 0;
@@ -186,7 +186,7 @@ int main(int argc, char** argv) {
         add_bytes(doc, item, "path", name, name_len);
         yyjson_mut_obj_add_uint(doc, item, "size", fenriir_archive_entry_size(archive, i));
 
-        if (!game_dat_json && name_len >= 8 && memcmp(name + name_len - 8, "Game.dat", 8) == 0) {
+        if (!game_dat_json && is_game_dat(name, name_len)) {
             game_dat_json = entry_to_json(doc, archive, i, FENRIIR_FILE_TYPE_GAME_DAT);
         }
     }

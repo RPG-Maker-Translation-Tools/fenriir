@@ -1,30 +1,12 @@
-#![allow(
-    clippy::missing_const_for_fn,
-    reason = "wasm-bindgen exports cannot be const functions."
-)]
 //! The building blocks, as bytes in and bytes out: DXA's codecs and key derivations, LZ4, the Wolf
 //! 2.x file cipher, Wolf's SHA-512, and the three random number generators Wolf uses.
+//!
+//! ```js
+//! const rng = new api.Rng(api.RngKind.Msvc, 1);
+//! console.log(rng.nextU8());
+//! rng.free();
+//! ```
 
-#![allow(
-    clippy::float_cmp,
-    reason = "Exact equality is required for round trips or generated wasm bindings."
-)]
-#![allow(
-    clippy::missing_errors_doc,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::must_use_candidate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::too_long_first_doc_paragraph,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::use_self,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 use crate::{
     error::{Failure, Result},
     js::integer,
@@ -37,7 +19,7 @@ use fenriir::{
 };
 use wasm_bindgen::prelude::*;
 
-// ------------------------------------------------------------------------------------ codecs
+
 
 /// LZSS-compress `src` the way DxLib does. `maxPress` searches harder: slower and smaller, and not
 /// what Wolf ships.
@@ -89,7 +71,7 @@ pub fn lz4_compress_bound(len: usize) -> usize {
     lz4::compress_bound(len)
 }
 
-// ------------------------------------------------------------------------------------ keys
+
 
 /// The CRC-32 DxLib uses.
 #[wasm_bindgen]
@@ -112,17 +94,16 @@ pub fn key_create_v5(source: &[u8]) -> Vec<u8> {
 /// XOR `data` against a derived key, as though it sat at `position` in the file. XOR is its own
 /// inverse. `key` is the derived key, as `keyCreateV8` or `keyCreateV5` returns it.
 #[wasm_bindgen(js_name = keyApply)]
-pub fn key_apply(data: &[u8], key_bytes: &[u8], position: f64) -> Result<Vec<u8>> {
+pub fn key_apply(mut data: Vec<u8>, key_bytes: &[u8], position: f64) -> Result<Vec<u8>> {
     if key_bytes.is_empty() {
         return Err(Failure::invalid("the key must not be empty"));
     }
 
-    let mut copy = data.to_vec();
-    key::apply(&mut copy, key_bytes, integer(position, "position")?);
-    Ok(copy)
+    key::apply(&mut data, key_bytes, integer(position, "position")?);
+    Ok(data)
 }
 
-// ---------------------------------------------------------------------------- Wolf 2.x cipher
+
 
 fn seeds_of(seeds: &[u8]) -> Result<[u8; 3]> {
     seeds
@@ -132,21 +113,19 @@ fn seeds_of(seeds: &[u8]) -> Result<[u8; 3]> {
 
 /// Wolf 2.x file obfuscation: three `rand()`-keyed XOR passes, seeded by the three bytes `seeds`.
 #[wasm_bindgen(js_name = wolf2Decrypt)]
-pub fn wolf2_decrypt(data: &[u8], seeds: &[u8]) -> Result<Vec<u8>> {
-    let mut copy = data.to_vec();
-    v2_0::decrypt(&mut copy, seeds_of(seeds)?);
-    Ok(copy)
+pub fn wolf2_decrypt(mut data: Vec<u8>, seeds: &[u8]) -> Result<Vec<u8>> {
+    v2_0::decrypt(&mut data, seeds_of(seeds)?);
+    Ok(data)
 }
 
 /// The inverse of `wolf2Decrypt` - which, being three XOR passes, is the same operation.
 #[wasm_bindgen(js_name = wolf2Encrypt)]
-pub fn wolf2_encrypt(data: &[u8], seeds: &[u8]) -> Result<Vec<u8>> {
-    let mut copy = data.to_vec();
-    v2_0::encrypt(&mut copy, seeds_of(seeds)?);
-    Ok(copy)
+pub fn wolf2_encrypt(mut data: Vec<u8>, seeds: &[u8]) -> Result<Vec<u8>> {
+    v2_0::encrypt(&mut data, seeds_of(seeds)?);
+    Ok(data)
 }
 
-// ------------------------------------------------------------------------------------ SHA-512
+
 
 /// Wolf's SHA-512 as eight 64-bit words, in a `BigUint64Array`. This is **not** FIPS 180-4 SHA-512 -
 /// it has other initial values and a changed round function, and its digests match no standard
@@ -163,7 +142,7 @@ pub fn sha512_digest(data: &[u8]) -> String {
     String::from_utf8_lossy(&sha512::digest(&sha512::hash(data))).into_owned()
 }
 
-// ------------------------------------------------------------------------------------- RNGs
+
 
 /// Which generator an `Rng` is.
 #[wasm_bindgen]

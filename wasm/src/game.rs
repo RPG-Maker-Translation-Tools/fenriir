@@ -1,7 +1,3 @@
-#![allow(
-    clippy::missing_const_for_fn,
-    reason = "wasm-bindgen exports cannot be const functions."
-)]
 //! The data files of a game, held in memory.
 //!
 //! A browser or a Node program has no game folder for the library to walk, so the files come from
@@ -9,23 +5,15 @@
 //! over decoding them one by one is what the Rust crate's own `DataFiles` adds - it knows which kind
 //! of file each is, pairs a database's `.dat` with its `.project`, and builds the `.wolfx`
 //! dictionary out of every script.
+//!
+//! ```js
+//! const files = new api.DataFiles();
+//! files.addArchive(archive);
+//! const dictionary = files.wolfxDictionary();
+//! dictionary.free();
+//! files.free();
+//! ```
 
-#![allow(
-    clippy::missing_errors_doc,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::must_use_candidate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::needless_pass_by_value,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::use_self,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 use crate::{
     archive::Archive,
     data::{Decoded, FileType},
@@ -52,11 +40,17 @@ pub fn project_name(dat_name: &str) -> String {
     game::project_name(dat_name)
 }
 
+/// Extract the file name from a path that may use `/` or `\` (since `wasm32`'s `std::path::Path`
+/// only splits on `/`).
+fn path_basename(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
 /// Whether a path names one of the files Wolf Pro hides its archive key in (any extension). Those
 /// are the files an extractor must not try to unpack.
 #[wasm_bindgen(js_name = isCarrier)]
 pub fn is_carrier(path: &str) -> bool {
-    game::is_carrier(Path::new(path))
+    game::is_carrier(Path::new(path_basename(path)))
 }
 
 /// Every data file of a game - maps, databases, common events, `Game.dat` - kept by name in order.
@@ -64,6 +58,8 @@ pub fn is_carrier(path: &str) -> bool {
 #[wasm_bindgen]
 pub struct DataFiles {
     files: Vec<(String, CoderFileType, Vec<u8>)>,
+    /// The lowercased names already present in `files`.
+    seen: BTreeSet<String>,
     /// The lowercased names that came out of an archive, which a loose file does not displace.
     packed: BTreeSet<String>,
 }
@@ -91,6 +87,7 @@ impl DataFiles {
     pub fn new() -> DataFiles {
         Self {
             files: Vec::new(),
+            seen: BTreeSet::new(),
             packed: BTreeSet::new(),
         }
     }
@@ -101,13 +98,31 @@ impl DataFiles {
     /// that file: the packed copy is the one the game reads.
     pub fn add(&mut self, name: &str, bytes: Vec<u8>) -> bool {
         let Some(file_type) = classify(name) else { return false };
-        if self.packed.contains(&name.to_ascii_lowercase()) {
+        let normalized = name.replace('\\', "/");
+        let lower = normalized.to_ascii_lowercase();
+        if self.packed.contains(&lower) {
             return false;
+        }
+        if !self.seen.insert(lower) {
+            let exact = self
+                .files
+                .partition_point(|(existing, ..)| existing.as_str() < normalized.as_str());
+            if let Some(slot) = self.files.get_mut(exact)
+                && slot.0 == normalized
+            {
+                slot.1 = file_type;
+                slot.2 = bytes;
+                return true;
+            }
+            self.files
+                .retain(|(existing, ..)| !existing.eq_ignore_ascii_case(&normalized));
         }
 
         // After any file that sorts equal, so the order stays what a stable sort would make it.
-        let at = self.files.partition_point(|(existing, ..)| existing.as_str() <= name);
-        self.files.insert(at, (name.to_owned(), file_type, bytes));
+        let at = self
+            .files
+            .partition_point(|(existing, ..)| existing.as_str() <= normalized.as_str());
+        self.files.insert(at, (normalized, file_type, bytes));
         true
     }
 
@@ -121,7 +136,7 @@ impl DataFiles {
     pub fn add_archive(&mut self, archive: &Archive, archive_name: Option<String>) -> Result<usize> {
         let folder = archive_name
             .as_deref()
-            .and_then(|name| game::archive_folder(Path::new(name)))
+            .and_then(|name| game::archive_folder(Path::new(path_basename(name))))
             .map(OsStr::to_string_lossy);
         let mut found = Vec::new();
         let mut names = BTreeSet::new();
@@ -142,6 +157,7 @@ impl DataFiles {
             .retain(|(name, ..)| !names.contains(&name.to_ascii_lowercase()));
         self.files.append(&mut found);
         self.files.sort_by(|a, b| a.0.cmp(&b.0));
+        self.seen.extend(names.iter().cloned());
         self.packed.append(&mut names);
         Ok(added)
     }
@@ -204,9 +220,10 @@ impl DataFiles {
     pub fn wolfx_dictionary(&self) -> Result<Dictionary> {
         let mut dictionary = Dictionary::new();
 
-        for (index, (_, file_type, _)) in self.files.iter().enumerate() {
+        for (index, (name, file_type, _)) in self.files.iter().enumerate() {
             if matches!(file_type, CoderFileType::Map | CoderFileType::CommonEvent) {
-                dictionary.harvest(&self.decode_at(index)?)?;
+                let decoded = game::decode_file(&self.files, index).map_err(|err| Failure::from(err).in_file(name))?;
+                dictionary.harvest(&decoded)?;
             }
         }
         Ok(dictionary)

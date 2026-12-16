@@ -1,15 +1,3 @@
-//! Wolf Pro and `.wolfx`, through the C API. There is no Wolf Pro game and no `.wolfx` file in this
-//! repository to check the ciphers against - a real Pro game opening is what does that - so what is
-//! checked is that the C functions hand over what the library computes, and the failure modes.
-
-#![allow(
-    clippy::assert_is_empty,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 mod common;
 
 use common::*;
@@ -17,7 +5,7 @@ use fenriir::*;
 use fenriir_core::crypt::datadecrypt;
 use std::ptr;
 
-// ----------------------------------------------------------------------------------- Wolf Pro
+
 
 #[test]
 fn the_pro_v1_archive_key_agrees_with_the_library() {
@@ -56,6 +44,34 @@ fn the_pro_v1_archive_key_agrees_with_the_library() {
             &raw mut error
         ));
         assert_eq!(error, FenriirError::ProCarrierTooSmall);
+    }
+}
+
+#[test]
+fn the_pro_v2_archive_key_agrees_with_the_library() {
+    let mut carrier = fill(2048, 7);
+    carrier[0] = 0x55;
+    carrier[19] = 18;
+
+    unsafe {
+        let mut error = slot();
+        let mut key = std::mem::zeroed::<FenriirProArchiveKey>();
+        assert!(fenriir_pro_dxarc_key(
+            carrier.as_ptr(),
+            carrier.len(),
+            &raw mut key,
+            &raw mut error
+        ));
+        assert_eq!(error, FenriirError::Ok);
+        assert_eq!(key.version, FenriirProVersion::V2);
+        assert_eq!(key.crypt_version, 1010);
+
+        let want = fenriir_core::pro::dxarc_key(&mut carrier.clone()).unwrap();
+        assert_eq!(&key.key[..key.key_len], want.key.as_slice());
+        assert_eq!(key.has_pro_key, want.pro_key.is_some());
+        if let Some(pro_key) = want.pro_key {
+            assert_eq!(key.pro_key, pro_key);
+        }
     }
 }
 
@@ -238,7 +254,7 @@ fn unprotecting_agrees_with_the_library() {
     }
 }
 
-// ------------------------------------------------------------------------------------ .wolfx
+
 
 #[test]
 fn wolfx_primitives_agree_with_the_library() {

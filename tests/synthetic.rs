@@ -1,29 +1,3 @@
-//! Regression tests on data built in code - no game, no fixtures, nothing to download.
-//!
-//! Each one pins something that was only ever found by running a real game: the pre-3.x map and
-//! common-event layouts, the crypt-header collision with the Wolf Pro marker, surplus row names in
-//! a `.project`, archives under Wolf's whole-archive ciphers, and Wolf Pro keys that carry bytes
-//! past their NUL. See `docs/old-formats.md`.
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::cast_possible_wrap,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::cast_sign_loss,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::default_trait_access,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::large_stack_arrays,
-    reason = "This bounded 64 KiB fixture fits the test thread stack."
-)]
 #![cfg(feature = "std")]
 
 use fenriir::{
@@ -62,7 +36,7 @@ fn bytes(text: &[u8]) -> Bytes<'static> {
     Bytes::from(text.to_vec())
 }
 
-// ------------------------------------------------------------------------------------ models
+
 
 /// A 3x2 map with one event of one page, as a pre-3.x editor would have written it.
 fn a_map(legacy: bool) -> Map<'static> {
@@ -197,7 +171,7 @@ fn a_database() -> Database<'static> {
     }
 }
 
-// ------------------------------------------------------------------------------- wrapping
+
 
 /// Put a Wolf 2.x crypt header of `header_len` bytes in front of `payload`, encrypted the way Wolf
 /// 2.x did: seeds from header bytes 0, 3 and 9.
@@ -231,7 +205,7 @@ fn map_headers() -> Vec<[u8; 20]> {
     vec![base, zero_indicator, pro_lookalike, pro_lookalike_54]
 }
 
-// ---------------------------------------------------------------------------------- maps
+
 
 #[test]
 fn an_old_map_decrypts_parses_and_re_encodes_to_the_same_bytes() {
@@ -268,7 +242,7 @@ fn a_plain_map_with_its_magic_is_left_alone() {
     assert_eq!(DataFile::from_decoded(&decoded).finish().expect("re-encoding"), raw);
 }
 
-// --------------------------------------------------------------------------- common events
+
 
 #[test]
 fn pre_magic_common_events_keep_both_tail_shapes_per_event() {
@@ -297,7 +271,7 @@ fn old_common_events_survive_a_header_that_looks_like_wolf_pro() {
     assert_eq!(DataFile::from_decoded(&decoded).finish().expect("re-encoding"), raw);
 }
 
-// --------------------------------------------------------------------------------- database
+
 
 #[test]
 fn a_project_keeps_the_row_names_its_dat_does_not_have_rows_for() {
@@ -322,7 +296,7 @@ fn a_project_keeps_the_row_names_its_dat_does_not_have_rows_for() {
     assert_eq!(parsed.dump_project(), project);
 }
 
-// ---------------------------------------------------------------------------------- archives
+
 
 /// A mix of sizes around the boundaries the whole-archive ciphers work in, and data both
 /// compressible and not.
@@ -457,7 +431,7 @@ fn cc2_pro_keys_are_read_raw_nuls_and_all() {
     assert_eq!(again, bytes, "the archive did not repack to itself");
 }
 
-// -------------------------------------------------------------------------------- game folders
+
 
 /// The files of a small pre-3.x game: an encrypted map, encrypted common events, and a database.
 fn game_files() -> Vec<(&'static str, Vec<u8>)> {
@@ -889,7 +863,7 @@ fn a_compressed_save_with_sizes_that_do_not_fit_is_refused() {
     }
 }
 
-// ------------------------------------------------------------------------------- editing
+
 
 #[test]
 fn an_insert_that_cannot_be_made_changes_nothing() {
@@ -1052,7 +1026,7 @@ fn a_compressed_save_is_never_mistaken_for_an_older_one() {
     }
 }
 
-// ------------------------------------------------------------------------------ regressions
+
 
 #[test]
 fn a_pro_key_passed_as_an_extra_key_opens_a_pro_archive() {
@@ -1341,7 +1315,7 @@ fn a_link_back_up_the_tree_is_not_followed_when_reading_loose_files() {
     assert_eq!(files.raw().len(), 1);
 }
 
-// ------------------------------------------------------------------------------ edited payloads
+
 
 /// A payload of another length goes back through every layer a data file can carry: the ciphers
 /// and the LZ4 sizes depend on the length, and a translation always changes it.
@@ -1440,7 +1414,7 @@ fn a_payload_of_another_length_re_encodes_through_every_layer() {
     }
 }
 
-// -------------------------------------------------------------------------- declared LZ4 sizes
+
 
 /// A packed map whose LZ4 header claims `claimed` bytes behind a body of `body` zeros.
 fn packed_map_claiming(claimed: u32, body: usize) -> Vec<u8> {
@@ -1485,7 +1459,7 @@ fn an_lz4_size_no_save_has_is_refused_before_it_is_allocated() {
     }
 }
 
-// ---------------------------------------------------------------------- archives that overlap
+
 
 #[test]
 fn extracting_lets_a_later_archive_replace_an_earlier_one_as_loading_does() {
@@ -1519,39 +1493,23 @@ fn extracting_lets_a_later_archive_replace_an_earlier_one_as_loading_does() {
 #[test]
 fn wolf_3_1_decrypts_key_block_and_rejects_truncated_header() {
     let idx = FileType::DataBase.seed_indices();
-    let (mut found_s3, mut found_s9) = (0u8, 0u8);
-    'search: for s3 in 0..=255u8 {
-        for s9 in 0..=255u8 {
-            let mut probe = [0u8; 16];
-            probe[0] = 0x02;
-            probe[idx[1]] = s3;
-            probe[idx[2]] = s9;
-            let seeds = [probe[idx[0]], probe[idx[1]], probe[idx[2]]];
-            v2_0::decrypt(&mut probe, seeds);
-            if (0x54 ^ probe[5]) <= 8 && (0x4B ^ probe[7]) == 0 {
-                found_s3 = s3;
-                found_s9 = s9;
-                break 'search;
-            }
-        }
-    }
-    let mut probe = vec![0u8; 20];
-    probe[0] = 0x02;
-    probe[idx[1]] = found_s3;
-    probe[idx[2]] = found_s9;
-    let seeds = [probe[idx[0]], probe[idx[1]], probe[idx[2]]];
-    v2_0::decrypt(&mut probe, seeds);
-    let mut v31_enc = vec![0u8; 20];
-    v31_enc[0] = 0x02;
-    v31_enc[1] = 0x50;
-    v31_enc[5] = 0x54;
-    v31_enc[7] = 0x4B;
-    v31_enc[idx[1]] = found_s3;
-    v31_enc[idx[2]] = found_s9;
-    if idx[2] != 9 {
-        v31_enc[9] = 0xE3 ^ probe[9];
-    }
-    let expected_key = i16::from((v31_enc[9] ^ probe[9]) as i8) as u16;
+    let mut header = [0u8; 10];
+    header[0] = 0x02;
+    header[1] = 0x50;
+    header[5] = 0x54;
+    header[7] = 0x4B;
+    header[idx[1]] = 0x11;
+    header[idx[2]] = 0x22;
+    let seeds = [header[idx[0]], header[idx[1]], header[idx[2]]];
+
+    let mut body = vec![0u8; 20];
+    body[5..9].copy_from_slice(&4u32.to_le_bytes()); // 4-byte project key block
+    body[9] = 0xE3; // negative i8 -> sign-extended u16
+    let expected_key = i16::from(0xE3u8 as i8) as u16;
+    v2_0::encrypt(&mut body, seeds);
+
+    let mut v31_enc = header.to_vec();
+    v31_enc.extend_from_slice(&body);
     let dec_v31 = Decoded::load(&v31_enc, FileType::DataBase, None).unwrap();
     assert!(dec_v31.was_encrypted());
     assert!(dec_v31.is_utf8());
@@ -2053,4 +2011,71 @@ fn game_dat_string_count_14_and_validate() {
     let mut bad2 = gd.clone();
     bad2.unknown_word_data = bytes(&[1, 2, 3]);
     assert!(bad2.validate().is_err());
+}
+
+#[test]
+fn decoded_check_payload_and_map_unknown4_and_list16_clamp_and_legacy_key() {
+    use fenriir::rpg::{
+        coder::Sink,
+        save::wire::{List16, Wire},
+    };
+
+    // 1. Map::validate checks unknown4 against v35.
+    let mut map = a_map(false);
+    map.unknown4 = Some(7);
+    assert!(map.validate().is_err());
+    map.unknown4 = None;
+    assert!(map.validate().is_ok());
+
+    // 2. Decoded::check_payload rejects a payload starting with magic when was_encrypted is true.
+    let body = a_map(true).dump();
+    let raw = wolf2_encrypt(&map_headers()[0], &body);
+    let decoded = Decoded::load(&raw, FileType::Map, None).unwrap();
+    assert!(decoded.was_encrypted());
+    assert!(decoded.check_payload(&map.dump()).is_err());
+    assert!(decoded.check_payload(&body).is_ok());
+
+    // 3. List16::write clamps signed count to i16::MAX so List16::read can read it back.
+    let big = List16(vec![0u8; 0x8001]);
+    let mut sink = Sink::new(false);
+    big.write(&mut sink, 0);
+    let read_back = List16::<u8>::read(&mut Cursor::new(sink.as_slice(), false), 0).unwrap();
+    assert_eq!(read_back.0.len(), 0x7FFF);
+
+    // 4. Pre-v2 LEGACY_KEY (all-0xFF) fallback opens a v5 archive XORed with 0xFF.
+    use fenriir::dxa::builder::Options;
+    let mut builder = Builder::new(Generation::V5)
+        .options(Options {
+            press: false,
+            always_huffman: false,
+            ..Options::wolf()
+        })
+        .key(b"");
+    builder.insert(b"a.txt", b"legacy".to_vec()).unwrap();
+    let mut v5 = builder.finish().unwrap();
+    let old_key = fenriir::dxa::key::create_v5(b"");
+    let legacy = [0xFFu8; 12];
+    let head_size = Generation::V5.head_size();
+    let table_at = head_size + 8;
+    let (head, rest) = v5.split_at_mut(head_size);
+    let (data, table) = rest.split_at_mut(table_at - head_size);
+    // DXA v5 XORs header at 0, file data at file_size (6), and table at table_at.
+    for (slice, offset) in [(head, 0u64), (data, 6u64), (table, table_at as u64)] {
+        fenriir::dxa::key::apply(slice, &old_key, offset);
+        fenriir::dxa::key::apply(slice, &legacy, offset);
+    }
+    let opened = Archive::open(&v5, b"unrelated-key").unwrap();
+    assert_eq!(opened.entries()[0].path, b"a.txt");
+    assert_eq!(opened.read(&opened.entries()[0]).unwrap(), b"legacy");
+
+    // 5. fix_pro35_descriptions strips ASCII control bytes while keeping CR/LF.
+    let mut ce = some_common_events();
+    ce.events[0].description = bytes(b"\x01hello\x07\r\nworld\x1F");
+    ce.fix_pro35_descriptions();
+    assert_eq!(ce.events[0].description.as_slice(), b"hello\r\nworld");
+
+    let mut db = a_database();
+    db.types[0].description = bytes(b"\x02alpha\n\x03beta\x00");
+    db.fix_pro35_descriptions();
+    assert_eq!(db.types[0].description.as_slice(), b"alpha\nbeta");
 }

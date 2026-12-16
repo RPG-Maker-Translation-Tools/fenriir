@@ -1,14 +1,19 @@
-//! Recovering a Wolf Pro archive's DXA key.
+//! Derive a Pro archive key from a carrier file. Use [`crate::pro::dxarc_key`]
+//! for automatic version detection, [`v2::calc_key`] for v2 bytes or
+//! [`cc2::calc_key`] when you know a CC2 carrier's length.
 //!
-//! Non-Pro Wolf games all ship with one of a handful of hardcoded keys. Pro games derive a
-//! per-game key instead, and hide the material in one of the "special files" in the data folder
-//! (`Game.wolf`, `List.wolf`, `Data2.wolf`, ...). The file's first byte says which scheme:
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
+//! For whole files, use [`Decoded::load`](crate::rpg::coder::Decoded::load) and [`dxa::detect::open`](crate::dxa::detect::open).
 //!
-//! | First byte | Scheme | Crypt version |
-//! |---|---|---|
-//! | `0xA0` | Pro v1 (not implemented upstream either) | 1000 |
-//! | `0xF1` | [`cc2`] - ChaCha20, keyed purely off the file's *size* | 0xC8 |
-//! | anything else | [`v2`] - AES-decrypt the file, then sample bytes out of it | 1010 |
+//! ```no_run
+//! use fenriir::crypt::dxarckey::cc2;
+//!
+//! let size = std::fs::metadata("Game.wolf")?.len();
+//! let key = cc2::calc_key(u32::try_from(size)?);
+//! assert_eq!(key.len(), 64);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::crypt::{
     KeyBuf,
@@ -17,8 +22,20 @@ use crate::crypt::{
     keystream::aes_key_gen,
 };
 
-/// Wolf Pro v2 key derivation (crypt version 1010).
 pub mod v2 {
+    //! Derive a v2 archive key with [`calc_key`]. It modifies the carrier bytes.
+    //! Use [`ProKey::split`](super::ProKey::split) to separate the key and its optional Pro suffix.
+    //!
+    //! ```no_run
+    //! use fenriir::crypt::{customrng::RngData, dxarckey::{ProKey, v2}};
+    //!
+    //! let mut data = std::fs::read("Game.wolf")?;
+    //! let key = v2::calc_key(&mut data, &mut RngData::new()).ok_or("invalid carrier")?;
+    //! let parts = ProKey::split(&key);
+    //! println!("{} key bytes", parts.key.len());
+    //! # Ok::<(), Box<dyn std::error::Error>>(())
+    //! ```
+
     use super::{KeyBuf, RngData, RoundKey, aes, aes_key_gen};
 
     /// Bytes of header the derivation skips past.
@@ -134,8 +151,20 @@ pub mod v2 {
     }
 }
 
-/// Wolf Pro CC2 key derivation (crypt version `0xC8`).
 pub mod cc2 {
+    //! Derive the CC2 key with [`calc_key`] using the full carrier length in bytes.
+    //! Use [`CHACHA_KEY`] and [`CHACHA_NONCE`] to select the inputs for the cipher.
+    //!
+    //! ```
+    //! use fenriir::crypt::{chacha20::Cipher, dxarckey::cc2};
+    //!
+    //! let key = cc2::calc_key(4096);
+    //! let bytes = key.as_slice();
+    //! let cipher = Cipher::new(bytes[cc2::CHACHA_KEY].try_into()?,
+    //!                          bytes[cc2::CHACHA_NONCE].try_into()?);
+    //! # Ok::<(), Box<dyn std::error::Error>>(())
+    //! ```
+
     use super::KeyBuf;
 
     /// Bytes of the 64-byte key that form the ChaCha20 key.

@@ -1,7 +1,3 @@
-//! The generators Wolf's ciphers are seeded from. Only the two that are standard algorithms have a
-//! reference to hold them to: the Microsoft CRT's `rand()` and MT19937. Wolf's own xorshift32 and
-//! seed scrambler have none, so nothing here pins them.
-
 use fenriir::rng::{MsvcRand, Mt19937};
 
 #[test]
@@ -27,10 +23,6 @@ fn msvc_rand_is_the_crts() {
 }
 
 #[test]
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 fn the_msvc_byte_forms_are_cuts_of_the_same_draw() {
     let mut whole = MsvcRand::new(1234);
     let mut bytes = MsvcRand::new(1234);

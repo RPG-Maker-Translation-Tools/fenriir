@@ -1,13 +1,10 @@
 //! Opened archives, key detection, and the table of keys Wolf ships with.
+//!
+//! ```c
+//! FenriirArchive* archive = fenriir_archive_open(bytes, size, NULL, NULL, 0, &error);
+//! if (archive) fenriir_archive_free(archive);
+//! ```
 
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::too_long_first_doc_paragraph,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 use crate::{
     buffer::{FenriirBuffer, buffer_result, fail, fail_with, input, lend, succeed},
     builder::FenriirBuilder,
@@ -164,14 +161,14 @@ pub unsafe extern "C" fn fenriir_archive_open_with_key(
     key_len: usize,
     error: *mut FenriirError,
 ) -> *mut FenriirArchive {
-    let Some(input) = (unsafe { input(bytes, len, error) }) else {
+    let Some(data) = (unsafe { input(bytes, len, error) }) else {
         return ptr::null_mut();
     };
-    let Some(key) = (unsafe { crate::buffer::input(key, key_len, error) }) else {
+    let Some(key) = (unsafe { input(key, key_len, error) }) else {
         return ptr::null_mut();
     };
 
-    match Archive::open_owned(input.to_vec(), key) {
+    match Archive::open_owned(data.to_vec(), key) {
         Ok(archive) => {
             succeed(error);
             FenriirArchive::boxed(archive, key)
@@ -454,8 +451,6 @@ pub unsafe extern "C" fn fenriir_archive_rebuild(
         Err(err) => fail_with(error, FenriirError::from(&err), &err, ptr::null_mut()),
     }
 }
-
-// ----------------------------------------------------------------------------------- detection
 
 /// What [`fenriir_detect`] found.
 #[repr(C)]

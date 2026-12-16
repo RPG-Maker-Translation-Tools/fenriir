@@ -1,9 +1,13 @@
-//! How the pieces of a save are read and written, once for both directions.
+//! Read and write individual save fields with [`Wire`]. For [`Text16`] and [`Text32`],
+//! use `text` and `set_text` to handle the trailing zero automatically.
 //!
-//! A save is a long run of numbers, strings and counted lists whose layout depends on the file
-//! version the save declares. Every piece implements [`Wire`], and `wire_struct!` builds a
-//! record out of a field list with the version each field first appears in - the same table a
-//! reader and a writer would otherwise each spell out.
+//! ```
+//! use fenriir::rpg::save::wire::Text16;
+//!
+//! let mut title = Text16::default();
+//! title.set_text(b"Opening");
+//! assert_eq!(title.text(), b"Opening");
+//! ```
 
 use crate::{
     error::WolfError,
@@ -100,7 +104,9 @@ impl<const N: usize> Wire for Block<N> {
         // A block that was resized is cut or zero-padded back to `N`, so the file stays aligned.
         let kept = self.0.len().min(N);
         sink.bytes(&self.0[..kept]);
-        sink.bytes(&alloc::vec![0; N - kept]);
+        for _ in kept..N {
+            sink.u8(0);
+        }
     }
 
     fn validate(&self, _version: u16) -> Result<(), WolfError> {
@@ -197,7 +203,7 @@ macro_rules! list {
 
             fn write(&self, sink: &mut Sink, version: u16) {
                 // More items than the count can say are dropped, so the file stays consistent.
-                let kept = self.0.len().min(<$count>::MAX as usize);
+                let kept = self.0.len().min((<$count>::MAX >> u32::from($signed)) as usize);
                 sink.$count(kept as $count);
                 for item in &self.0[..kept] {
                     item.write(sink, version);

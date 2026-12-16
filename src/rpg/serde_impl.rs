@@ -1,14 +1,33 @@
-//! The one serde helper the derives cannot supply on their own.
+//! Serialize Wolf text with the `serde` feature. The built-in models already
+//! use [`fixed_strings`] for fixed-length lists. Each field becomes a UTF-8
+//! string or a list of bytes if the text is invalid UTF-8.
 //!
-//! Everything else in the data model serialises through [`Bytes`](crate::rpg::bytes::Bytes),
-//! which carries its own impls: text when the bytes are valid UTF-8, a list of numbers when they
-//! are not, and either form accepted coming back.
+//! ```
+//! use fenriir::rpg::bytes::Bytes;
 //!
-//! A common event holds a **fixed array of exactly 100 strings**, and serde only implements its
-//! traits for arrays up to 32 elements. [`fixed_strings`] does that one length by hand.
+//! let text = [Bytes::borrowed(b"Name"), Bytes::borrowed(&[255])];
+//! assert_eq!(serde_json::to_string(&text)?, r#"["Name",[255]]"#);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
-/// A `Box<[Bytes; N]>`, serialised as an ordinary list.
 pub mod fixed_strings {
+    //! Use `#[serde(with)]` on a boxed array of Wolf strings to store it as a list.
+    //! [`deserialize`] checks that the input has exactly the declared number of entries.
+    //!
+    //! ```
+    //! use fenriir::rpg::bytes::Bytes;
+    //!
+    //! #[derive(serde::Deserialize, serde::Serialize)]
+    //! struct Labels {
+    //!     #[serde(with = "fenriir::rpg::serde_impl::fixed_strings")]
+    //!     names: Box<[Bytes<'static>; 2]>,
+    //! }
+    //!
+    //! let labels: Labels = serde_json::from_str(r#"{"names":["Yes","No"]}"#)?;
+    //! assert_eq!(labels.names[0].as_str(), Some("Yes"));
+    //! # Ok::<(), Box<dyn std::error::Error>>(())
+    //! ```
+
     use crate::rpg::bytes::Bytes;
     use alloc::{boxed::Box, vec::Vec};
     use serde::{Deserialize, Deserializer, Serializer};
@@ -40,10 +59,18 @@ pub mod fixed_strings {
     ) -> Result<Box<[Bytes<'a>; N]>, D::Error> {
         use serde::de::Error;
 
+        struct ExactStrings(usize);
+
+        impl serde::de::Expected for ExactStrings {
+            fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                write!(formatter, "exactly {} strings", self.0)
+            }
+        }
+
         let list = Vec::<Bytes<'a>>::deserialize(deserializer)?;
         let len = list.len();
 
         <Box<[Bytes<'a>; N]>>::try_from(list.into_boxed_slice())
-            .map_err(|_| D::Error::invalid_length(len, &"exactly 100 strings"))
+            .map_err(|_| D::Error::invalid_length(len, &ExactStrings(N)))
     }
 }

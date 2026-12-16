@@ -1,34 +1,32 @@
-//! The LZ4 block layer Wolf 3.x wraps its data files in.
+//! Compress a single LZ4 block with [`compress`]. [`compress_bound`] gives the
+//! maximum output length. For a complete project file, use [`DataFile`](super::encoder::DataFile)
+//! to restore compression and encryption together.
 //!
-//! Decompression is `lz4_flex`'s, which is a conformant LZ4 block decoder and needs nothing from
-//! us. Compression is the interesting half: LZ4 is not a canonical format, so two conformant
-//! compressors produce different - both valid - encodings of the same input, and a file recompressed
-//! by a *different* compressor from the one that made it cannot come back byte-identical.
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
 //!
-//! So [`compress`] is, under the default `lz4-exact` feature, a port of reference LZ4's
-//! `LZ4_compress_default` - the same function UberWolf itself repacks with
-//! (`UberWolfLib/WolfRPG/FileCoder.hpp`). It is deterministic, which is what makes a dumped file
-//! re-encrypt to the bytes it came from. With the feature off, `lz4_flex`'s compressor stands in:
-//! the output is still valid LZ4 that Wolf and DxLib read back fine, it just is not the same bytes.
+//! ```
+//! use fenriir::rpg::lz4;
 //!
-//! Verified against `fixtures/lz4.bin`, which `tools/dxlib-vectors/lz4_vectors.cpp` produces by
-//! calling reference LZ4 directly, and against the data files of real Wolf 3.x games.
-//!
-//! One detail is Wolf's own rather than a 64-bit build of current LZ4's: for payloads at or above
-//! 64 KB the match table is hashed on four bytes, as a 32-bit build does, where a 64-bit build
-//! hashes five. Wolf is a 32-bit program, so that is what its files were made with. Every large
-//! `CommonEvent.dat`/`DataBase.dat`/map of the Wolf 3.5 games checked reproduces byte for byte
-//! this way, and none did with the five-byte hash. UberWolf, built for 64 bits, does not match them.
-#![cfg_attr(not(feature = "lz4-exact"), allow(dead_code))]
+//! let data = b"abcabcabcabcabcabc";
+//! let block = lz4::compress(data);
+//! assert!(block.len() <= lz4::compress_bound(data.len()));
+//! ```
 
 use alloc::{vec, vec::Vec};
 
-/// The largest output `compress` can produce for `len` input bytes.
+/// The largest output `compress` can produce for `len` input bytes, or `0` on overflow.
 ///
 /// Reference LZ4's `LZ4_compressBound`.
 #[must_use]
 pub const fn compress_bound(len: usize) -> usize {
-    len + len / 255 + 16
+    match len.checked_add(len / 255) {
+        Some(n) => match n.checked_add(16) {
+            Some(bound) => bound,
+            None => 0,
+        },
+        None => 0,
+    }
 }
 
 /// Compress `src` into an LZ4 block.
@@ -47,7 +45,7 @@ pub fn compress(src: &[u8]) -> Vec<u8> {
     }
 }
 
-// --------------------------------------------------------------------------------
+
 // The port. Names follow lz4.c so the two can be read side by side.
 
 /// Shortest match the format can encode.
@@ -153,7 +151,7 @@ fn compress_reference(src: &[u8]) -> Vec<u8> {
         let mut forward_h = hash_position(src, ip, table_type);
 
         'main: loop {
-            // ---- Find a match.
+            //  Find a match.
             let mut match_index;
             {
                 let mut forward_ip = ip;
@@ -190,7 +188,7 @@ fn compress_reference(src: &[u8]) -> Vec<u8> {
                 }
             }
 
-            // ---- Catch up: walk both ends back over bytes that already matched.
+            //  Catch up: walk both ends back over bytes that already matched.
             if match_index > 0 && src[ip - 1] == src[match_index - 1] {
                 loop {
                     ip -= 1;
@@ -201,7 +199,7 @@ fn compress_reference(src: &[u8]) -> Vec<u8> {
                 }
             }
 
-            // ---- Encode literals.
+            //  Encode literals.
             let mut token = out.len();
             {
                 let lit_length = ip - anchor;
@@ -220,12 +218,12 @@ fn compress_reference(src: &[u8]) -> Vec<u8> {
             // `_next_match` in the C, reached both by falling in here and by the jump at the
             // bottom of the loop when the very next position also matches.
             loop {
-                // ---- Encode the offset.
+                //  Encode the offset.
                 let offset = ip - match_index;
                 out.push(offset as u8);
                 out.push((offset >> 8) as u8);
 
-                // ---- Encode the match length.
+                //  Encode the match length.
                 let match_code = count(src, ip + MIN_MATCH, match_index + MIN_MATCH, matchlimit);
                 ip += match_code + MIN_MATCH;
 
@@ -242,11 +240,11 @@ fn compress_reference(src: &[u8]) -> Vec<u8> {
                     break 'main;
                 }
 
-                // ---- Fill the table for the position two back, which the search skipped.
+                //  Fill the table for the position two back, which the search skipped.
                 let h = hash_position(src, ip - 2, table_type);
                 table[h] = (ip - 2) as u32;
 
-                // ---- Test the very next position before going back to the search.
+                //  Test the very next position before going back to the search.
                 let h = hash_position(src, ip, table_type);
                 let candidate = table[h] as usize;
                 table[h] = ip as u32;
@@ -267,7 +265,7 @@ fn compress_reference(src: &[u8]) -> Vec<u8> {
         }
     }
 
-    // ---- Encode the trailing literals.
+    //  Encode the trailing literals.
     let last_run = src.len() - anchor;
     if last_run >= RUN_MASK {
         out.push((RUN_MASK << 4) as u8);

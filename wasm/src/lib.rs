@@ -1,4 +1,4 @@
-//! `DataFiles` groups caller-supplied bytes. Failures throw a `FenriirError` with a `code`.
+#![doc = include_str!("../README.md")]
 
 mod archive;
 mod builder;
@@ -6,6 +6,7 @@ mod data;
 mod error;
 mod game;
 mod js;
+pub use js::{DumpOptionsParam, ExtraKeysParam};
 mod primitives;
 mod pro;
 mod wolfx;
@@ -134,8 +135,8 @@ export interface DictionaryObject {
 pub use archive::{Archive, Generation, detect_archive, detect_crypt_version, key_for, known_keys};
 pub use builder::{Builder, wolf_options};
 pub use data::{
-    Decoded, FileType, command_kind_name, decode, dump, dump_database_dat, dump_database_project, magic, parse,
-    parse_database, project_key,
+    Decoded, FileType, command_kind_name, decode, dump, dump_database_dat, dump_database_project, dump_save, magic,
+    parse, parse_database, parse_save, project_key, save_payload,
 };
 pub use game::{DataFiles, classify_name, is_carrier, project_name};
 pub use primitives::*;
@@ -144,17 +145,13 @@ pub use wolfx::*;
 
 /// The version of the library these bindings were built from.
 #[wasm_bindgen]
-#[allow(
-    clippy::must_use_candidate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 pub fn version() -> String {
     env!("CARGO_PKG_VERSION").to_owned()
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
-    use super::{FileType, classify_name, project_name};
+    use super::{DataFiles, FileType, classify_name, is_carrier, project_name};
 
     #[test]
     fn classifies_game_files_and_pairs_projects() {
@@ -165,5 +162,16 @@ mod tests {
         ));
         assert_eq!(project_name("BasicData/DataBase.dat"), "BasicData/DataBase.project");
         assert!(classify_name("notes.txt").is_none());
+        assert!(classify_name("BasicData/SysDataBaseBasic.project").is_none());
+    }
+
+    #[test]
+    fn windows_separators_work_in_is_carrier_and_datafiles() {
+        assert!(is_carrier(r"C:\game\Data\Game.wolf"));
+        assert!(!is_carrier(r"C:\game\Data\Data.wolf"));
+
+        let mut files = DataFiles::new();
+        assert!(files.add(r"MapData\Map001.mps", vec![1, 2, 3]));
+        assert_eq!(files.count(), 1);
     }
 }

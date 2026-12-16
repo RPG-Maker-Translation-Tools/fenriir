@@ -1,11 +1,3 @@
-//! The primitives, through the C API: the codecs and key derivation against DxLib's and the
-//! reference LZ4's vectors, the standard generators against their standards, and Wolf's own ciphers
-//! against the library - they have no reference outside Wolf.
-
-#![allow(
-    clippy::assert_is_empty,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 mod common;
 
 use common::*;
@@ -347,5 +339,18 @@ fn an_empty_key_is_refused() {
         ));
         assert!(out.is_empty());
         assert_eq!(error, FenriirError::InvalidArgument);
+    }
+}
+
+#[test]
+fn null_hooks_overflow_bound_and_null_nonzero_sha512_are_handled() {
+    unsafe {
+        assert!(!fenriir_set_allocator(None, None));
+        fenriir_set_panic_handler(None);
+        assert_eq!(fenriir_lz4_compress_bound(usize::MAX), 0);
+
+        let mut words = [0u64; 8];
+        assert!(!fenriir_sha512_hash(ptr::null(), 64, words.as_mut_ptr()));
+        assert!(fenriir_sha512_hash(ptr::null(), 0, words.as_mut_ptr()));
     }
 }

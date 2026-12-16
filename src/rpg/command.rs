@@ -1,10 +1,18 @@
-//! Event commands - the instructions that make up a page or a common event.
+//! Inspect instructions from map pages and common events. [`Command::displayed_text`]
+//! selects player-facing text. Use [`Command::displayed_text_mut`] to replace those
+//! fields without touching script arguments.
 //!
-//! The model is deliberately generic. Wolf encodes every command the same way, as a code plus a
-//! list of integer arguments and a list of string arguments, and only one command kind
-//! ([`CommandKind::Move`]) has extra data on the wire. Rather than 65 structs that would all hold
-//! the same two vectors, there is one [`Command`] with a [`CommandKind`] and accessors that give
-//! the arguments names where the meaning is known.
+//! ```
+//! use fenriir::rpg::{bytes::Bytes, command::Command};
+//!
+//! fn translate(command: &mut Command<'_>) {
+//!     for text in command.displayed_text_mut() {
+//!         if text.as_slice() == b"Start" {
+//!             *text = Bytes::borrowed(b"Begin");
+//!         }
+//!     }
+//! }
+//! ```
 
 use crate::{
     error::WolfError,
@@ -353,13 +361,11 @@ impl<'a> Command<'a> {
             CommandKind::Picture if self.picture_kind() == Some(PictureKind::Text) => {
                 self.string_args.first().map(Bytes::as_slice).into_iter().collect()
             }
-            CommandKind::CommonEventByName => self
-                .string_args
-                .get(1..4)
-                .unwrap_or_default()
-                .iter()
-                .map(Bytes::as_slice)
-                .collect(),
+            CommandKind::CommonEventByName => {
+                let end = self.string_args.len().min(4);
+                let start = 1.min(end);
+                self.string_args[start..end].iter().map(Bytes::as_slice).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -370,7 +376,10 @@ impl<'a> Command<'a> {
             CommandKind::Message | CommandKind::SetString | CommandKind::Database => 0..self.string_args.len().min(1),
             CommandKind::Choices | CommandKind::StringCondition => 0..self.string_args.len(),
             CommandKind::Picture if self.picture_kind() == Some(PictureKind::Text) => 0..self.string_args.len().min(1),
-            CommandKind::CommonEventByName => 1..4,
+            CommandKind::CommonEventByName => {
+                let end = self.string_args.len().min(4);
+                1.min(end)..end
+            }
             _ => 0..0,
         };
         self.string_args.get_mut(range).unwrap_or_default()

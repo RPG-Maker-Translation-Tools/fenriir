@@ -94,3 +94,67 @@ fn decode_file_falls_back_to_legacy_tileset_when_siblings_are_non_pro() {
     let decoded = decode_file(&files, 0).unwrap();
     assert!(!decoded.is_pro());
 }
+
+#[test]
+fn read_archive_and_wolfx_dictionary_work() {
+    use crate::{
+        dxa::{builder::Builder, header::Generation},
+        rpg::{
+            common_events::CommonEvents,
+            map::Map,
+        },
+    };
+
+    // Game::read_archive reads a packed archive from disk and detects its key.
+    let mut builder = Builder::new(Generation::V8).key(b"test-key");
+    builder.insert(b"hello.txt", b"world".to_vec()).unwrap();
+    let archive_bytes = builder.finish().unwrap();
+
+    let tmp = std::env::temp_dir().join(alloc::format!("fenriir_game_test_{}.wolf", std::process::id()));
+    std::fs::write(&tmp, &archive_bytes).unwrap();
+    let (read_bytes, key) = Game::read_archive(&tmp, &[b"test-key"]).unwrap();
+    let _ = std::fs::remove_file(&tmp);
+    assert_eq!(read_bytes, archive_bytes);
+    assert_eq!(key.0, b"test-key");
+
+    // wolfx_dictionary walks decoded Map and CommonEvent entries without error.
+    let map_raw = Map {
+        is_utf8: true,
+        legacy: false,
+        version: 0x64,
+        unknown2: 0,
+        unknown3: crate::rpg::bytes::Bytes::default(),
+        tileset_id: 0,
+        width: 0,
+        height: 0,
+        unknown4: None,
+        layers: 3,
+        tiles: crate::rpg::bytes::Bytes::default(),
+        events: Vec::new(),
+    }
+    .dump();
+    let ce_raw = CommonEvents {
+        is_utf8: true,
+        legacy: false,
+        version: 0x8F,
+        events: Vec::new(),
+        terminator: 0x8F,
+    }
+    .dump();
+    let files = vec![
+        DecodedFile {
+            name: "MapData/Map001.mps",
+            file_type: FileType::Map,
+            decoded: Decoded::load(&map_raw, FileType::Map, None).unwrap(),
+            raw: &map_raw,
+        },
+        DecodedFile {
+            name: "BasicData/CommonEvent.dat",
+            file_type: FileType::CommonEvent,
+            decoded: Decoded::load(&ce_raw, FileType::CommonEvent, None).unwrap(),
+            raw: &ce_raw,
+        },
+    ];
+    let dict = wolfx_dictionary(&files).unwrap();
+    assert_eq!(dict.keys.len(), crate::wolfx::Dictionary::new().keys.len());
+}

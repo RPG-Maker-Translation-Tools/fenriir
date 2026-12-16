@@ -1,18 +1,3 @@
-//! Error codes are dense and every one has a name. (The C header that declares them is generated
-//! from the Rust enum, so there is nothing left to keep in sync with it.)
-
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::cast_possible_wrap,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::maybe_infinite_iter,
-    reason = "The error name function returns unknown after the finite error-code range."
-)]
 use fenriir::{FenriirError, fenriir_error_name};
 use std::ffi::CStr;
 

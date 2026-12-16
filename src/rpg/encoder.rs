@@ -1,29 +1,23 @@
-//! Putting a data file back together: the inverse of [`Decoded::load`].
+//! Restore a project's original encryption and compression after editing.
 //!
-//! Every layer Wolf wraps a data file in is an XOR or CTR stream, so encrypting is the same
-//! arithmetic as decrypting; only the order flips. Given the [`Encoding`] a decode recorded, this
-//! module replays those layers backwards and hands back the bytes that were on disk.
+//! Start with [`DataFile::from_decoded`], supply the validated model's output with
+//! [`DataFile::set_payload`], then write the bytes from [`DataFile::finish`].
 //!
 //! ```no_run
-//! # use fenriir::rpg::{coder::{Decoded, FileType}, encoder::DataFile, map::Map};
-//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use fenriir::rpg::{bytes::Bytes, coder::{Decoded, FileType}, encoder::DataFile, map::Map};
+//!
 //! let bytes = std::fs::read("Map001.mps")?;
 //! let decoded = Decoded::load(&bytes, FileType::Map, None)?;
-//!
 //! let mut map = Map::parse(&mut decoded.cursor())?;
-//! // ... edit `map` ...
+//! let event = map.events.first_mut().ok_or("map has no events")?;
+//! event.name = Bytes::borrowed(b"Opening");
+//! map.validate()?;
 //!
 //! let mut file = DataFile::from_decoded(&decoded);
 //! file.set_payload(map.dump());
-//! std::fs::write("Map001.mps", file.finish()?)?;
-//! # Ok(())
-//! # }
+//! std::fs::write("Edited.mps", file.finish()?)?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
-//!
-//! With the payload left alone, `finish` reproduces the input byte for byte.
-//!
-//! Nothing here requires a file to have come from a Wolf game at all: [`DataFile::new`] takes any
-//! bytes and any [`Encoding`], so an arbitrary buffer can be wrapped in Wolf's crypto.
 
 use alloc::{boxed::Box, vec::Vec};
 
@@ -130,11 +124,12 @@ fn apply(mut data: Vec<u8>, step: &Step) -> Result<Vec<u8>, WolfError> {
         }
 
         Step::V2_0 { header, seed_indices } => {
-            let seeds = [
-                header[seed_indices[0]],
-                header[seed_indices[1]],
-                header[seed_indices[2]],
-            ];
+            let mut seeds = [0u8; 3];
+            for (slot, &index) in seeds.iter_mut().zip(seed_indices) {
+                *slot = *header.get(index).ok_or(WolfError::Truncated {
+                    what: "Wolf 2.x crypt header",
+                })?;
+            }
             datadecrypt::v2_0::encrypt(&mut data, seeds);
 
             let mut out = Vec::with_capacity(header.len() + data.len());

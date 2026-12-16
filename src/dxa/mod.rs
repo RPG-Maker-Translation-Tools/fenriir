@@ -1,30 +1,22 @@
-//! Reading and writing DXA archives.
+//! Read and write DXA archives such as `Data.wolf`.
 //!
-//! `Data.wolf`, `BasicData.wolf`, `.pak`, `.bin` and friends are DxLib `DXA` archives. Getting a
-//! file out means undoing up to four layers:
+//! Use [`detect::open`] to try known keys or [`Archive::open`] with a specific key.
+//! Browse [`Archive::entries`] and call [`Archive::read`] for the files you need.
+//! Paths are bytes in the archive's code page. To edit a copy, use [`Archive::rebuild`].
 //!
-//! 1. an optional whole-file cipher that Wolf 3.31+ wraps the archive in (AES-128-CTR over parts
-//!    of it, plus a scrambled header),
-//! 2. a position-keyed XOR - or, for some crypt versions, [`ChaCha20`](crate::crypt::chacha20) or
-//!    the [`crate::crypt::keystream`] table,
-//! 3. DxLib's [`lzss`] compression,
-//! 4. and, in v8 only, [`huffman`] coding on top of that, possibly covering just the two ends of
-//!    the file.
+//! ```no_run
+//! use fenriir::dxa::detect;
 //!
-//! [`Archive::open`] does the first layer and builds an index; [`Archive::read`] does the rest,
-//! one entry at a time, so peak memory stays near the size of a single file rather than the whole
-//! archive.
-//!
-//! All three [`Generation`]s are read, and which one an archive is does not have to be supplied:
-//! v7/v8 store their header in the clear, and the older ones are recognised by XOR-decoding it
-//! with the archive key. See [`header`] for what differs between them.
-//!
-//! Filenames come out as **raw bytes** in whatever code page the archive declares - Shift-JIS
-//! (932) for Japanese games. Nothing here transcodes them; see [`Archive::char_code_format`].
-//!
-//! Going the other way is [`builder`]: [`Archive::rebuild`] hands back a [`builder::Builder`] that
-//! writes the archive out again, and an untouched one comes back **byte for byte** - the same
-//! tables in the same order, the same compression decisions, the same padding.
+//! let bytes = std::fs::read("Data.wolf")?;
+//! let (archive, _) = detect::open(&bytes, &[])?;
+//! for entry in archive.entries() {
+//!     if entry.path.ends_with(b".mps") {
+//!         let map = archive.read(entry)?;
+//!         println!("{} bytes", map.len());
+//!     }
+//! }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 pub mod builder;
 pub mod detect;

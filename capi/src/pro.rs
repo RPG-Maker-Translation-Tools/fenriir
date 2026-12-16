@@ -1,4 +1,9 @@
 //! Wolf Pro: the keys hidden in a game's own files, and undoing the protection on its data files.
+//!
+//! ```c
+//! FenriirProArchiveKey key;
+//! if (!fenriir_pro_dxarc_key(carrier, size, &key, &error)) puts(fenriir_error_name(error));
+//! ```
 
 use crate::{
     buffer::{FenriirBuffer, buffer_result, fail, fail_with, input, succeed},
@@ -88,10 +93,6 @@ impl From<&pro::ArchiveKey> for FenriirProArchiveKey {
 /// handle must have come from its matching constructor and not yet been freed. `error`, when
 /// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
-#[allow(
-    clippy::too_long_first_doc_paragraph,
-    reason = "Keep the complete format and ownership contract together."
-)]
 pub unsafe extern "C" fn fenriir_pro_dxarc_key(
     carrier: *const u8,
     len: usize,
@@ -297,10 +298,6 @@ pub unsafe extern "C" fn fenriir_pro_unprotect_v35_project(
 /// handle must have come from its matching constructor and not yet been freed. `error`, when
 /// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
-#[allow(
-    clippy::too_long_first_doc_paragraph,
-    reason = "Keep the complete format and ownership contract together."
-)]
 pub unsafe extern "C" fn fenriir_pro_unprotect_v35_dat(
     data: *const u8,
     len: usize,

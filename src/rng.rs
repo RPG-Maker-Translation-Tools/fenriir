@@ -1,15 +1,17 @@
-//! The three random number generators Wolf's encryption is built on.
+//! Reproduce Wolf's random sequences from a seed. Choose [`MsvcRand`] for
+//! Wolf 2.x, [`Mt19937`] for 3.3 data or [`XorShift32`] for 3.5. Keep the
+//! generator between calls to continue the sequence.
 //!
-//! None of them is a security primitive and none of them is interchangeable with a Rust one:
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
+//! For whole files, use [`Decoded::load`](crate::rpg::coder::Decoded::load) and [`dxa::detect::open`](crate::dxa::detect::open).
 //!
-//! - [`MsvcRand`] is the Microsoft CRT's `rand()`. It is *the* RNG in this codebase - every bare
-//!   `srand`/`rand` in UberWolf, and everything routed through its `wolf::crypt::rng` wrapper,
-//!   is this 32-bit LCG truncated to 15 bits. Its exact output is load-bearing, so it is
-//!   reimplemented here rather than called through any platform library.
-//! - [`Mt19937`] is `std::mt19937`, used by the Wolf 3.3 data-file decryptor.
-//! - [`XorShift32`] is a plain xorshift used by the Wolf 3.5 paths. UberWolf keeps its state in a
-//!   function-local `static`; here it is an ordinary value, because the sequence is
-//!   order-dependent and a hidden global makes that impossible to reason about.
+//! ```
+//! use fenriir::rng::MsvcRand;
+//!
+//! let mut rng = MsvcRand::new(1);
+//! assert_eq!([rng.next(), rng.next()], [41, 18467]);
+//! ```
 
 /// The Microsoft CRT's `rand()`.
 ///

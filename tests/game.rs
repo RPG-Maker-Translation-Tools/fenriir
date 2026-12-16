@@ -1,5 +1,3 @@
-//! The filesystem-level API's self-contained parts: what counts as a game, and which entries Wolf
-//! treats as data files. Running the whole thing over a real game is `tests/real_game.rs`.
 #![cfg(feature = "std")]
 
 use fenriir::{
@@ -41,10 +39,6 @@ fn project_name_pairs_a_dat_with_its_project() {
 }
 
 #[test]
-#[allow(
-    clippy::assert_is_empty,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 fn data_files_decode_all_and_parse_database_and_game_dat() {
     let dir = std::env::temp_dir().join("fenriir_game_decode_test");
     let _ = std::fs::remove_dir_all(&dir);

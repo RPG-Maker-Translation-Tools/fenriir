@@ -1,6 +1,6 @@
 # <size> <sha256> <path>, sorted by path.
 # Extracted by DxLib's own DecodeArchive from fixtures/pack_v6.bin, which this
-# crate's packer produced (examples/pack_fixtures.rs).
+# crate's packer produced (tools/pack_fixtures.rs).
 1500 a9ad2e7902f748d38367bcc93fd0d9d562dfa8d250a3c38456e057a4944ab5c7 MixedCase.Dat
 37 562d4abcdd54bec590964548943c33c69be5569a77835351198296eac32fc784 a.txt
 80000 78b5ae0d4b1e073d1278936ea3126e74555b4d4071619daedbec8751f54245d5 big.bin

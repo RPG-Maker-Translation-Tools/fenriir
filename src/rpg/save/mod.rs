@@ -1,26 +1,19 @@
-//! `Save/*.sav` - the player's progress.
+//! Read a player's `.sav` file with [`Save::parse`].
 //!
-//! Two save generations are understood, told apart by what their bytes decrypt to:
+//! Inspect [`Save::variables`] for game-specific values or use [`RawSave`] for the decrypted
+//! payload alone. Validate edits before calling [`Save::dump`]. Compressed saves may differ in
+//! size.
 //!
-//! - [`Generation::Seeded`], Wolf 2.x: a 20-byte crypt header, then everything else XORed with
-//!   three `rand() >> 12` passes seeded from the header's own bytes 0, 3 and 9 - exactly an old
-//!   map's cipher ([`datadecrypt::v2_0`]). The games of contests 1, 2, 4, 5, 11 and 16, the ones
-//!   with a save to check, all write this. Header byte 2 is a checksum of the decrypted payload.
-//! - [`Generation::Compressed`], the Wolf 3.3x editor's: the 3.3 data-file keystream (a 128-byte
-//!   MT19937 table, [`v3_3::rng_decrypt`]) seeded from header bytes 0, 1 and 5, over a 28-byte
-//!   header whose last eight bytes are the payload's decoded and encoded sizes, then the payload
-//!   as one LZ4 block. Both generations carry the same records.
+//! ```no_run
+//! use fenriir::rpg::save::Save;
 //!
-//! In both, header byte 6 is `0x55` when the text is UTF-8. [`RawSave`] is the cipher layer alone:
-//! the header and the decompressed payload as bytes. [`Save`] reads the payload into its records,
-//! which is what to edit: the layout follows the format Sinflower worked out for
-//! [WolfSave](https://github.com/Sinflower/WolfSave) (MIT), version gate for version gate, up to file
-//! version `0x8E`, plus the one field file version `0x92` adds. Both write back what they read,
-//! byte for byte for [`Generation::Seeded`]; [`Generation::Compressed`] reads back to an equal save,
-//! but its LZ4 block is rewritten and can differ from the game's (see [`lz4`]).
-//!
-//! The Wolf 3.5 editor's own saves carry one more small layer that is not understood yet;
-//! [`RawSave::parse`] reports them as [`WolfError::BadMagic`] or [`WolfError::Decrypt`].
+//! let bytes = std::fs::read("Save/Save01.sav")?;
+//! let save = Save::parse(&bytes)?;
+//! println!("{} variable types", save.variables.types.0.len());
+//! save.validate()?;
+//! std::fs::write("Copy.sav", save.dump())?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 pub mod parts;
 pub mod variables;
@@ -87,6 +80,7 @@ pub enum Generation {
 
 /// A decrypted save, not yet read into records.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 pub struct RawSave {
     /// The first 20 bytes of the header, decrypted. In a [`Generation::Seeded`] save the seeds are
     /// its bytes 0, 3 and 9, and byte 2 is rewritten by [`RawSave::dump`] to match the payload; in
@@ -144,15 +138,16 @@ impl RawSave {
             return Err(WolfError::BadMagic);
         }
 
-        let mut data = bytes.to_vec();
-        let seed = gen_mt_seed(COMPRESSED_SEEDS.map(|index| data[index]));
-        v3_3::rng_decrypt(&mut data, seed);
+        let mut head = [0u8; COMPRESSED_HEADER_SIZE];
+        head.copy_from_slice(&bytes[..COMPRESSED_HEADER_SIZE]);
+        let seed = gen_mt_seed(COMPRESSED_SEEDS.map(|index| head[index]));
+        v3_3::rng_decrypt(&mut head, seed);
 
         // Only a file whose header sizes add up to the file is taken for this generation at all;
         // anything else is not a save, and says so the way the other cipher does.
-        let decoded_len = u32::from_le_bytes([data[20], data[21], data[22], data[23]]) as usize;
-        let encoded_len = u32::from_le_bytes([data[24], data[25], data[26], data[27]]) as usize;
-        if encoded_len != data.len() - COMPRESSED_HEADER_SIZE {
+        let decoded_len = u32::from_le_bytes([head[20], head[21], head[22], head[23]]) as usize;
+        let encoded_len = u32::from_le_bytes([head[24], head[25], head[26], head[27]]) as usize;
+        if encoded_len != bytes.len() - COMPRESSED_HEADER_SIZE {
             return Err(WolfError::BadMagic);
         }
 
@@ -164,6 +159,9 @@ impl RawSave {
                 offset: 20,
             });
         }
+
+        let mut data = bytes.to_vec();
+        v3_3::rng_decrypt(&mut data, seed);
 
         let mut payload = try_zeroed(decoded_len).ok_or(WolfError::Malformed {
             what: "decoded size of a save cannot be allocated",

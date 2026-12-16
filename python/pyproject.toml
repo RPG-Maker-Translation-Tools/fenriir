@@ -1,0 +1,17 @@
+[build-system]
+requires = ["maturin>=1.16,<2"]
+build-backend = "maturin"
+
+[project]
+name = "fenriir"
+dynamic = ["version"]
+requires-python = ">=3.10"
+readme = "README.md"
+license = "WTFPL"
+license-files = ["LICENSE.md"]
+classifiers = ["Programming Language :: Python :: Implementation :: CPython"]
+
+[tool.maturin]
+module-name = "fenriir._native"
+profile = "python-dist"
+locked = true

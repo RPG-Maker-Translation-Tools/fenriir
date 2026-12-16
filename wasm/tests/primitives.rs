@@ -1,6 +1,3 @@
-//! The primitives, through the wasm API: the codecs and key derivation against DxLib's and the
-//! reference LZ4's vectors, the standard generators against their standards, and Wolf's own ciphers
-//! against the library - they have no reference outside Wolf.
 #![cfg(target_arch = "wasm32")]
 
 mod common;
@@ -46,10 +43,6 @@ fn huffman_matches_dxlib() {
 }
 
 #[wasm_bindgen_test]
-#[allow(
-    clippy::assert_is_empty,
-    reason = "The assertion directly expresses expected emptiness."
-)]
 fn lz4_matches_the_reference_compressor() {
     let records = codec_records(include_bytes!("../../fixtures/lz4.bin"));
     assert!(!records.is_empty());
@@ -93,18 +86,18 @@ fn xoring_with_a_key_is_its_own_inverse() {
     let data = fill(300, 5);
     let key = b"some key";
 
-    let once = key_apply(&data, key, 17.0).unwrap();
+    let once = key_apply(data.clone(), key, 17.0).unwrap();
     assert_ne!(once, data);
-    assert_eq!(key_apply(&once, key, 17.0).unwrap(), data);
+    assert_eq!(key_apply(once.clone(), key, 17.0).unwrap(), data);
 
     let mut want = data.clone();
     fenriir::dxa::key::apply(&mut want, key, 17);
     assert_eq!(once, want);
 
-    assert_eq!(code_of(key_apply(&data, b"", 0.0)), "InvalidArgument");
-    assert_eq!(code_of(key_apply(&data, key, -1.0)), "InvalidArgument");
-    assert_eq!(code_of(key_apply(&data, key, 0.5)), "InvalidArgument");
-    assert_eq!(code_of(key_apply(&data, key, f64::INFINITY)), "InvalidArgument");
+    assert_eq!(code_of(key_apply(data.clone(), b"", 0.0)), "InvalidArgument");
+    assert_eq!(code_of(key_apply(data.clone(), key, -1.0)), "InvalidArgument");
+    assert_eq!(code_of(key_apply(data.clone(), key, 0.5)), "InvalidArgument");
+    assert_eq!(code_of(key_apply(data, key, f64::INFINITY)), "InvalidArgument");
 }
 
 #[wasm_bindgen_test]
@@ -112,15 +105,15 @@ fn the_wolf_2_cipher_agrees_with_the_library_and_inverts() {
     let data = fill(500, 3);
     let seeds = [0x12u8, 0x34, 0x56];
 
-    let encrypted = wolf2_encrypt(&data, &seeds).unwrap();
-    assert_eq!(wolf2_decrypt(&encrypted, &seeds).unwrap(), data);
+    let encrypted = wolf2_encrypt(data.clone(), &seeds).unwrap();
+    assert_eq!(wolf2_decrypt(encrypted, &seeds).unwrap(), data);
 
     let mut want = data.clone();
     fenriir::crypt::datadecrypt::v2_0::decrypt(&mut want, seeds);
-    assert_eq!(wolf2_decrypt(&data, &seeds).unwrap(), want);
+    assert_eq!(wolf2_decrypt(data.clone(), &seeds).unwrap(), want);
 
-    assert_eq!(code_of(wolf2_decrypt(&data, &seeds[..2])), "InvalidArgument");
-    assert_eq!(code_of(wolf2_encrypt(&data, &[0; 4])), "InvalidArgument");
+    assert_eq!(code_of(wolf2_decrypt(data.clone(), &seeds[..2])), "InvalidArgument");
+    assert_eq!(code_of(wolf2_encrypt(data, &[0; 4])), "InvalidArgument");
 }
 
 #[wasm_bindgen_test]

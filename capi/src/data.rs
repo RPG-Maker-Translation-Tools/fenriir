@@ -1,23 +1,20 @@
 //! Data files: decoding them, turning them into JSON and back, and putting the encryption and
 //! compression back on.
+//!
+//! ```c
+//! FenriirDecoded* map = fenriir_decoded_load(bytes, size, FENRIIR_FILE_TYPE_MAP, -1, &error);
+//! if (map) fenriir_decoded_free(map);
+//! ```
 
-#![allow(
-    clippy::option_option,
-    reason = "The outer option signals invalid input; the inner option is an omitted key."
-)]
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::too_long_first_doc_paragraph,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 use crate::{
     buffer::{FenriirBuffer, fail, fail_with, input, lend, succeed},
-    error::{FenriirError, describe},
+    error::FenriirError,
 };
-use alloc::{boxed::Box, string::String, vec::Vec};
+#[cfg(feature = "std")]
+use crate::error::describe;
+use alloc::{boxed::Box, vec::Vec};
+#[cfg(feature = "std")]
+use alloc::string::String;
 use core::{ffi::c_char, ptr};
 use fenriir_core::rpg::{
     coder::{Cursor, Decoded, FileType as CoderFileType, Step},
@@ -27,6 +24,7 @@ use fenriir_core::rpg::{
     encoder::DataFile,
     game_dat::{self, GameDat},
     map::{self, Map},
+    save::{RawSave, Save},
 };
 use serde::Serialize;
 
@@ -90,24 +88,42 @@ pub const FENRIIR_DUMP_FIX_PRO35: u32 = 2;
 /// What failed and how to say so.
 pub(crate) struct Failure {
     code: FenriirError,
+    #[cfg(feature = "std")]
     message: String,
 }
 
 impl Failure {
+    #[cfg(feature = "std")]
     pub(crate) const fn new(code: FenriirError, message: String) -> Self {
         Self { code, message }
     }
 
     fn wolf(err: &fenriir_core::error::WolfError) -> Self {
-        Self::new(FenriirError::from(err), describe(err))
+        Self {
+            code: FenriirError::from(err),
+            #[cfg(feature = "std")]
+            message: describe(err),
+        }
     }
 
     fn json(err: &serde_json::Error) -> Self {
-        Self::new(FenriirError::Json, describe(err))
+        #[cfg(not(feature = "std"))]
+        let _ = err;
+        Self {
+            code: FenriirError::Json,
+            #[cfg(feature = "std")]
+            message: describe(err),
+        }
     }
 
     pub(crate) fn out_of_range(what: &str) -> Self {
-        Self::new(FenriirError::OutOfRange, String::from(what))
+        #[cfg(not(feature = "std"))]
+        let _ = what;
+        Self {
+            code: FenriirError::OutOfRange,
+            #[cfg(feature = "std")]
+            message: String::from(what),
+        }
     }
 }
 
@@ -118,11 +134,20 @@ pub(crate) fn finish(out: *mut FenriirError, result: Result<Vec<u8>, Failure>) -
             succeed(out);
             FenriirBuffer::from_vec(bytes)
         }
-        Err(failure) => fail_with(out, failure.code, &failure.message, FenriirBuffer::empty()),
+        Err(failure) => {
+            #[cfg(feature = "std")]
+            {
+                fail_with(out, failure.code, &failure.message, FenriirBuffer::empty())
+            }
+            #[cfg(not(feature = "std"))]
+            {
+                fail(out, failure.code, FenriirBuffer::empty())
+            }
+        }
     }
 }
 
-// ---------------------------------------------------------------------------- decoded files
+
 
 /// A data file with its encryption and compression undone, and everything needed to put them back.
 ///
@@ -154,11 +179,6 @@ impl FenriirDecoded {
 
     pub(crate) const fn file_type(&self) -> CoderFileType {
         self.inner.file_type()
-    }
-
-    #[cfg(feature = "std")]
-    pub(crate) const fn proj_key(&self) -> Option<u16> {
-        self.inner.proj_key()
     }
 
     pub(crate) fn cursor(&self) -> Cursor<'_> {
@@ -411,7 +431,7 @@ pub unsafe extern "C" fn fenriir_decoded_encode(
     finish(error, decoded.encode(payload).map_err(|err| Failure::wolf(&err)))
 }
 
-// ---------------------------------------------------------------------------------- stateless
+
 
 /// Undo a data file's own encryption and compression, without keeping any state.
 ///
@@ -446,8 +466,8 @@ pub unsafe extern "C" fn fenriir_decode(
 
     finish(
         error,
-        FenriirDecoded::load(input, file_type, proj_key)
-            .map(|decoded| decoded.inner.bytes().to_vec())
+        Decoded::load(input, file_type, proj_key)
+            .map(|decoded| decoded.bytes().to_vec())
             .map_err(|err| Failure::wolf(&err)),
     )
 }
@@ -467,29 +487,29 @@ pub unsafe extern "C" fn fenriir_project_key(dat: *const u8, len: usize, error: 
         return -1;
     };
 
-    match FenriirDecoded::load(input, CoderFileType::DataBase, None) {
+    match Decoded::load(input, CoderFileType::DataBase, None) {
         Ok(decoded) => {
             succeed(error);
-            decoded.inner.proj_key().map_or(-1, i32::from)
+            decoded.proj_key().map_or(-1, i32::from)
         }
         Err(err) => fail_with(error, FenriirError::from(&err), &err, -1),
     }
 }
 
-// ------------------------------------------------------------------------------------- JSON
 
-fn to_json<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
+
+pub(crate) fn to_json<T: Serialize>(value: &T) -> Result<Vec<u8>, Failure> {
     serde_json::to_vec(value).map_err(|err| Failure::json(&err))
 }
 
 /// Parse a decoded file into its model and serialise that.
-pub(crate) fn model_json(decoded: &FenriirDecoded) -> Result<Vec<u8>, Failure> {
+pub(crate) fn model_json(decoded: &Decoded<'_>) -> Result<Vec<u8>, Failure> {
     let mut cursor = decoded.cursor();
     match decoded.file_type() {
         CoderFileType::Map => to_json(&Map::parse(&mut cursor).map_err(|err| Failure::wolf(&err))?),
         CoderFileType::CommonEvent => to_json(&CommonEvents::parse(&mut cursor).map_err(|err| Failure::wolf(&err))?),
         CoderFileType::GameDat => {
-            to_json(&GameDat::parse(&mut cursor, decoded.inner.was_encrypted()).map_err(|err| Failure::wolf(&err))?)
+            to_json(&GameDat::parse(&mut cursor, decoded.was_encrypted()).map_err(|err| Failure::wolf(&err))?)
         }
         CoderFileType::DataBase | CoderFileType::Project | CoderFileType::TileSetData => Err(Failure::out_of_range(
             "a database needs both halves (fenriir_database_to_json), and a tileset has no parser",
@@ -498,8 +518,13 @@ pub(crate) fn model_json(decoded: &FenriirDecoded) -> Result<Vec<u8>, Failure> {
 }
 
 /// Parse a database's two decoded halves into one JSON document.
-pub(crate) fn database_json(dat: &FenriirDecoded, project: &FenriirDecoded) -> Result<Vec<u8>, Failure> {
-    let database = Database::parse(&mut dat.cursor(), &mut project.cursor(), dat.inner.was_encrypted())
+pub(crate) fn database_json(dat: &Decoded<'_>, project: &Decoded<'_>) -> Result<Vec<u8>, Failure> {
+    if dat.file_type() != CoderFileType::DataBase || project.file_type() != CoderFileType::Project {
+        return Err(Failure::out_of_range(
+            "database JSON requires a DataBase .dat and a Project .project handle",
+        ));
+    }
+    let database = Database::parse(&mut dat.cursor(), &mut project.cursor(), dat.was_encrypted())
         .map_err(|err| Failure::wolf(&err))?;
     to_json(&database)
 }
@@ -524,7 +549,7 @@ pub unsafe extern "C" fn fenriir_decoded_to_json(
     let Some(decoded) = (unsafe { decoded.as_ref() }) else {
         return fail(error, FenriirError::NullArgument, FenriirBuffer::empty());
     };
-    finish(error, model_json(decoded))
+    finish(error, model_json(&decoded.inner))
 }
 
 /// Turn a database's two decoded halves into one JSON document. Free the result with
@@ -545,7 +570,7 @@ pub unsafe extern "C" fn fenriir_database_decoded_to_json(
     let (Some(dat), Some(project)) = (unsafe { dat.as_ref() }, unsafe { project.as_ref() }) else {
         return fail(error, FenriirError::NullArgument, FenriirBuffer::empty());
     };
-    finish(error, database_json(dat, project))
+    finish(error, database_json(&dat.inner, &project.inner))
 }
 
 /// Turn one data file into JSON, straight from the bytes the archive held.
@@ -574,8 +599,14 @@ pub unsafe extern "C" fn fenriir_to_json(
     let Some(file_type) = file_type_from(file_type) else {
         return fail(error, FenriirError::InvalidArgument, FenriirBuffer::empty());
     };
+    if matches!(
+        file_type,
+        CoderFileType::DataBase | CoderFileType::Project | CoderFileType::TileSetData
+    ) {
+        return fail(error, FenriirError::OutOfRange, FenriirBuffer::empty());
+    }
 
-    let result = FenriirDecoded::load(input, file_type, None)
+    let result = Decoded::load(input, file_type, None)
         .map_err(|err| Failure::wolf(&err))
         .and_then(|decoded| model_json(&decoded));
     finish(error, result)
@@ -602,11 +633,11 @@ pub unsafe extern "C" fn fenriir_database_to_json(
         return FenriirBuffer::empty();
     };
 
-    let result = FenriirDecoded::load(dat, CoderFileType::DataBase, None)
+    let result = Decoded::load(dat, CoderFileType::DataBase, None)
         .map_err(|err| Failure::wolf(&err))
         .and_then(|dat| {
-            let project = FenriirDecoded::load(project, CoderFileType::Project, dat.inner.proj_key())
-                .map_err(|err| Failure::wolf(&err))?;
+            let project =
+                Decoded::load(project, CoderFileType::Project, dat.proj_key()).map_err(|err| Failure::wolf(&err))?;
             database_json(&dat, &project)
         });
     finish(error, result)
@@ -710,7 +741,7 @@ pub unsafe extern "C" fn fenriir_database_from_json(
     finish(error, written)
 }
 
-// ---------------------------------------------------------------------------------- commands
+
 
 /// Describe every command in a map or a common-event file: where it is, what kind it is, the text
 /// it displays, the variables and strings it sets, the picture or Wolf Pro feature it uses, and
@@ -776,7 +807,7 @@ pub unsafe extern "C" fn fenriir_command_kind_name(code: u32, out_len: *mut usiz
     lend(CommandKind::from_code(code).name().as_bytes(), out_len)
 }
 
-// ----------------------------------------------------------------------------------- magics
+
 
 /// The magic a file type opens with, in its Shift-JIS or UTF-8 form. Rejects types without one
 /// (a `.project`, a tileset) with [`FenriirError::OutOfRange`]. Free the result with
@@ -827,4 +858,75 @@ pub const extern "C" fn fenriir_file_type_name(file_type: i32) -> *const c_char 
         _ => c"unknown",
     }
     .as_ptr()
+}
+
+
+
+/// Read a `.sav` file into JSON. Text is a string where it is UTF-8 and a list of bytes where it is
+/// not, and keeps the NUL that ends it.
+///
+/// Returns an empty buffer on failure.
+///
+/// # Safety
+///
+/// Every pointer argument must be valid for the access its type and any paired length imply, and
+/// `error`, when non-null, must point to a writable `FenriirError`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fenriir_save_to_json(bytes: *const u8, len: usize, error: *mut FenriirError) -> FenriirBuffer {
+    // SAFETY: the caller promises `bytes` is valid for `len` bytes.
+    let Some(input) = (unsafe { input(bytes, len, error) }) else {
+        return FenriirBuffer::empty();
+    };
+
+    let result = Save::parse(input)
+        .map_err(|err| Failure::wolf(&err))
+        .and_then(|save| to_json(&save));
+    finish(error, result)
+}
+
+/// Write a save back from [`fenriir_save_to_json`]'s JSON, encrypted and ready for the game.
+///
+/// Returns an empty buffer on failure, which includes an edit that does not fit the format.
+///
+/// # Safety
+///
+/// Every pointer argument must be valid for the access its type and any paired length imply, and
+/// `error`, when non-null, must point to a writable `FenriirError`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fenriir_save_from_json(
+    json: *const u8,
+    len: usize,
+    error: *mut FenriirError,
+) -> FenriirBuffer {
+    // SAFETY: the caller promises `json` is valid for `len` bytes.
+    let Some(input) = (unsafe { input(json, len, error) }) else {
+        return FenriirBuffer::empty();
+    };
+
+    let result = parse_json::<Save>(input).and_then(|save| {
+        save.validate().map_err(|err| Failure::wolf(&err))?;
+        Ok(save.dump())
+    });
+    finish(error, result)
+}
+
+/// A save's decrypted and decompressed payload, not read into records.
+///
+/// Returns an empty buffer on failure.
+///
+/// # Safety
+///
+/// Every pointer argument must be valid for the access its type and any paired length imply, and
+/// `error`, when non-null, must point to a writable `FenriirError`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fenriir_save_payload(bytes: *const u8, len: usize, error: *mut FenriirError) -> FenriirBuffer {
+    // SAFETY: the caller promises `bytes` is valid for `len` bytes.
+    let Some(input) = (unsafe { input(bytes, len, error) }) else {
+        return FenriirBuffer::empty();
+    };
+
+    let result = RawSave::parse(input)
+        .map(|raw| raw.payload)
+        .map_err(|err| Failure::wolf(&err));
+    finish(error, result)
 }

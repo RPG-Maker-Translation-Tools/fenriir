@@ -1,15 +1,19 @@
-//! DxLib's Huffman codec, layered over [`lzss`](super::lzss) in DXA v8 archives.
+//! Compress and decompress a single DXA Huffman block. Use [`decoded_size`] to
+//! check the output length before calling [`decode`]. For whole entries, use
+//! [`Archive::read`](super::Archive::read) to handle all compression layers.
 //!
-//! A canonical-ish Huffman coder with two quirks worth knowing before reading the code:
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
 //!
-//! - **The header is MSB-first, the payload is LSB-first.** The frequency table is read with a
-//!   big-endian bit reader; the compressed body is consumed one low bit at a time. That asymmetry
-//!   is real, not a porting mistake.
-//! - **Decoding is table-driven with a fallback.** A 512-entry lookup over the next 9 bits finds a
-//!   prefix node in one step, but the last stretch of output is decoded bit by bit from the root
-//!   instead, because the table path reads one byte ahead and would run off the end of the buffer.
+//! ```
+//! use fenriir::dxa::huffman;
 //!
-//! Both directions are here: [`decode`], and [`encode`], a port of DxLib's own coder.
+//! let input = b"abcabcabcabc";
+//! let block = huffman::encode(input);
+//! assert_eq!(huffman::decoded_size(&block)?, input.len());
+//! assert_eq!(huffman::decode(&block)?, input);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::error::DxaError;
 use alloc::{vec, vec::Vec};
@@ -80,7 +84,9 @@ fn read_header(press: &[u8]) -> Result<Header, DxaError> {
     let mut bits = BitReader::new(press);
 
     let width = bits.read(6)? as u8 + 1;
-    let original_size = bits.read(width)? as usize;
+    let original_size = usize::try_from(bits.read(width)?).map_err(|_| DxaError::Corrupt {
+        what: "Huffman stream's declared size exceeds platform address space",
+    })?;
 
     let width = bits.read(6)? as u8 + 1;
     let _press_size = bits.read(width)?;
@@ -281,7 +287,12 @@ pub fn decode(press: &[u8]) -> Result<Vec<u8>, DxaError> {
         });
     }
 
-    let mut out = vec![0u8; header.original_size];
+    let mut out = Vec::new();
+    out.try_reserve_exact(header.original_size)
+        .map_err(|_| DxaError::Corrupt {
+            what: "Huffman stream's declared size could not be allocated",
+        })?;
+    out.resize(header.original_size, 0);
 
     let mut at = 0usize;
     let mut bit_counter = 0u32;
@@ -361,7 +372,7 @@ pub fn decode(press: &[u8]) -> Result<Vec<u8>, DxaError> {
     Ok(out)
 }
 
-// ------------------------------------------------------------------ encode
+
 
 /// A bit writer, MSB-first within each byte - the order the header uses.
 struct BitWriter {
@@ -435,24 +446,26 @@ pub fn encode(src: &[u8]) -> Vec<u8> {
     merge(&mut nodes);
 
     // Each symbol's code is the branch indices from the root down, so collect them leaf-first and
-    // reverse.
-    let mut codes: Vec<Vec<u8>> = Vec::with_capacity(SYMBOLS);
-    for symbol in 0..SYMBOLS {
-        let mut bits = Vec::new();
+    // reverse into one flat buffer instead of 256 small `Vec`s.
+    let mut code_bits = Vec::with_capacity(SYMBOLS * 8);
+    let mut code_ranges = [(0usize, 0usize); SYMBOLS];
+    for (symbol, range) in code_ranges.iter_mut().enumerate() {
+        let start = code_bits.len();
         let mut at = symbol;
         while nodes[at].parent != -1 {
-            bits.push(nodes[at].index);
+            code_bits.push(nodes[at].index);
             at = nodes[at].parent as usize;
         }
-        bits.reverse();
-        codes.push(bits);
+        code_bits[start..].reverse();
+        *range = (start, code_bits.len());
     }
 
-    // ---- Body: every symbol's code, LSB-first into each byte.
+    // Body: every symbol's code, LSB-first into each byte.
     let mut body = vec![0u8; 1];
     let mut bit = 0u32;
     for &byte in src {
-        for &b in &codes[byte as usize] {
+        let (start, end) = code_ranges[byte as usize];
+        for &b in &code_bits[start..end] {
             if bit == 8 {
                 body.push(0);
                 bit = 0;
@@ -463,7 +476,7 @@ pub fn encode(src: &[u8]) -> Vec<u8> {
         }
     }
 
-    // ---- Header: the two sizes, then the 256 weights as signed deltas.
+    // Header: the two sizes, then the 256 weights as signed deltas.
     let mut head = BitWriter::new();
 
     // The original size declares one less than it writes; the packed size declares exactly what it

@@ -17,7 +17,13 @@ static void test_free(uint8_t* ptr, size_t size, size_t align) {
 }
 
 int main(void) {
-    fenriir_set_allocator(test_alloc, test_free);
+    if (fenriir_set_allocator(NULL, NULL) ||
+        fenriir_set_allocator(test_alloc, NULL) ||
+        fenriir_set_allocator(NULL, test_free) ||
+        !fenriir_set_allocator(test_alloc, test_free) ||
+        fenriir_set_allocator(test_alloc, test_free)) {
+        return 1;
+    }
     const uint8_t plain[] = "hello hello hello";
     FenriirError error = FENRIIR_ERROR_OK;
     FenriirBuffer packed = fenriir_lzss_encode(plain, sizeof plain, false, &error);

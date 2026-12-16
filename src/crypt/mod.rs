@@ -1,12 +1,21 @@
-//! Every cipher and key derivation Wolf RPG uses, with no allocator.
+//! Use Wolf's ciphers directly when you already have the inputs for a specific format.
 //!
-//! Nothing here is a stock algorithm you could substitute a crate for. The AES key schedule, the
-//! SHA-512 constants and round function, and the ChaCha20 counter framing are all modified, and
-//! the rest - the 768-byte `wolfCrypt` keystream, the nested custom PRNGs, the Pro key
-//! derivations - has no equivalent anywhere. Each module documents its own deviations.
+//! For whole files, start with [`crate::dxa::detect::open`] or
+//! [`crate::rpg::coder::Decoded::load`]. For a Wolf 2.x payload with known seeds, use
+//! [`datadecrypt::v2_0`] in place.
 //!
-//! Everything operates on fixed-size arrays and caller-provided slices, so this tier compiles and
-//! runs with no `alloc`.
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
+//!
+//! ```
+//! use fenriir::crypt::datadecrypt::v2_0;
+//!
+//! let mut data = *b"example";
+//! let seeds = [12, 34, 56];
+//! v2_0::encrypt(&mut data, seeds);
+//! v2_0::decrypt(&mut data, seeds);
+//! assert_eq!(&data, b"example");
+//! ```
 
 pub mod aes;
 pub mod chacha20;

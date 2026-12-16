@@ -3,6 +3,15 @@
 //! Only with the `std` feature, like the Rust crate's own `game` module. Paths are UTF-8,
 //! NUL-terminated `const char *`, and come back the same way (lossily converted, for a path that
 //! is not valid UTF-8).
+//!
+//! ```c
+//! FenriirGame* game = fenriir_game_open("Game", &error);
+//! if (game) {
+//!     size_t count = 0;
+//!     fenriir_game_extract_all(game, "out", NULL, NULL, 0, &count, &error);
+//!     fenriir_game_free(game);
+//! }
+//! ```
 
 use crate::{
     archive::extra_keys,
@@ -12,7 +21,7 @@ use crate::{
     pro::FenriirProArchiveKey,
     wolfx::FenriirDictionary,
 };
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use core::{ffi::c_char, ptr};
 use fenriir_core::{
     game::{self, DataFiles, Game, GameError},
@@ -36,10 +45,6 @@ fn game_code(error: &GameError) -> FenriirError {
 }
 
 /// A path argument: NUL-terminated UTF-8, or a reported error.
-#[allow(
-    clippy::option_if_let_else,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 unsafe fn path_arg(path: *const c_char, error: *mut FenriirError) -> Option<PathBuf> {
     if path.is_null() {
         return fail(error, FenriirError::NullArgument, None);
@@ -57,7 +62,7 @@ fn c_string(path: &Path) -> CString {
     CString::new(path.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
-// --------------------------------------------------------------------------------------- game
+
 
 /// A game folder: where its archives and data live, and whether it is Wolf Pro. Free it with
 /// [`fenriir_game_free`].
@@ -301,8 +306,8 @@ pub unsafe extern "C" fn fenriir_game_extract_all(
     }
 }
 
-/// Read one archive file from disk and work out its key, trying the built-in keys and then the
-/// extra ones (see [`fenriir_archive_open`](crate::archive::fenriir_archive_open)). The key is
+/// Read one archive file from disk and work out its key, trying the extra keys before the
+/// built-in ones (see [`fenriir_archive_open`](crate::archive::fenriir_archive_open)). The key is
 /// written to `out_key` (which may be null).
 ///
 /// Free both buffers with [`fenriir_buffer_free`](crate::buffer::fenriir_buffer_free). Returns the
@@ -347,7 +352,7 @@ pub unsafe extern "C" fn fenriir_read_archive(
     }
 }
 
-// ------------------------------------------------------------------------------- data files
+
 
 /// Every data file in a game - maps, databases, common events, `Game.dat` - read out of its
 /// archives, or straight off disk for an unpacked game.
@@ -516,10 +521,6 @@ pub unsafe extern "C" fn fenriir_datafiles_decode(
 /// handle must have come from its matching constructor and not yet been freed. `error`, when
 /// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
-#[allow(
-    clippy::too_long_first_doc_paragraph,
-    reason = "Keep the complete format and ownership contract together."
-)]
 pub unsafe extern "C" fn fenriir_datafiles_to_json(
     files: *const FenriirDataFiles,
     index: usize,
@@ -536,19 +537,21 @@ pub unsafe extern "C" fn fenriir_datafiles_to_json(
     let wolf =
         |err: fenriir_core::error::WolfError| Failure::new(FenriirError::from(&err), alloc::format!("{name}: {err}"));
     let result = match file_type {
-        CoderFileType::DataBase => FenriirDecoded::load(bytes, *file_type, None)
+        CoderFileType::DataBase => fenriir_core::rpg::coder::Decoded::load(bytes, *file_type, None)
             .map_err(wolf)
             .and_then(|dat| {
                 let project = game::project_index(files.files.raw(), name)
                     .map(|at| &files.files.raw()[at])
                     .ok_or_else(|| Failure::out_of_range("a database needs its .project file"))?;
-                let project = FenriirDecoded::load(&project.2, CoderFileType::Project, dat.proj_key()).map_err(wolf)?;
+                let project =
+                    fenriir_core::rpg::coder::Decoded::load(&project.2, CoderFileType::Project, dat.proj_key())
+                        .map_err(wolf)?;
                 database_json(&dat, &project)
             }),
         CoderFileType::Project | CoderFileType::TileSetData => Err(Failure::out_of_range(
             "a .project is read with its .dat, and a tileset has no parser",
         )),
-        _ => FenriirDecoded::load(bytes, *file_type, None)
+        _ => fenriir_core::rpg::coder::Decoded::load(bytes, *file_type, None)
             .map_err(wolf)
             .and_then(|decoded| model_json(&decoded)),
     };
@@ -588,7 +591,7 @@ pub unsafe extern "C" fn fenriir_datafiles_wolfx_dictionary(
     }
 }
 
-// -------------------------------------------------------------------------------- free helpers
+
 
 /// Which kind of data file an archive entry's name makes it, by Wolf's own rules, or -1 when it is
 /// not one. `name` is the entry path, `/`- or `\`-separated.
@@ -604,8 +607,15 @@ pub unsafe extern "C" fn fenriir_classify(name: *const u8, len: usize) -> i32 {
         return -1;
     }
     // SAFETY: the caller promises `name` is valid for `len` bytes.
-    let name = String::from_utf8_lossy(unsafe { core::slice::from_raw_parts(name, len) });
-    game::classify(&name).map_or(-1, |file_type| FenriirFileType::from(file_type) as i32)
+    let raw = unsafe { core::slice::from_raw_parts(name, len) };
+    let decoded;
+    let path = if let Ok(utf8) = core::str::from_utf8(raw) {
+        utf8
+    } else {
+        decoded = game::entry_name(raw, 932);
+        &decoded
+    };
+    game::classify(path).map_or(-1, |file_type| FenriirFileType::from(file_type) as i32)
 }
 
 /// The `.project` path that pairs with a database `.dat` path. Free the result with
@@ -623,7 +633,15 @@ pub unsafe extern "C" fn fenriir_project_name(name: *const u8, len: usize, error
     };
 
     succeed(error);
-    FenriirBuffer::from_vec(game::project_name(&String::from_utf8_lossy(name)).into_bytes())
+    let out = if name.len() >= 4 && name[name.len() - 4..].eq_ignore_ascii_case(b".dat") {
+        let mut out = Vec::with_capacity(name.len() + 4);
+        out.extend_from_slice(&name[..name.len() - 4]);
+        out.extend_from_slice(b".project");
+        out
+    } else {
+        name.to_vec()
+    };
+    FenriirBuffer::from_vec(out)
 }
 
 /// Whether a path names one of the files Wolf Pro hides its archive key in. Those are the files an

@@ -1,9 +1,19 @@
-//! DxLib's own LZSS codec.
+//! Compress and decompress a single DXA LZSS block. Use [`decoded_size`] to
+//! check the output length before calling [`decode`]. For whole entries, use
+//! [`Archive::read`](super::Archive::read) to handle all compression layers.
 //!
-//! Not LZ77, LZ4 or anything you have a crate for. A stream is a 9-byte header followed by bytes
-//! that are literals unless they equal a per-stream escape byte, in which case a variable-length
-//! back-reference follows. Both directions are here: [`decode`] undoes a stream, and [`encode`] is
-//! a port of DxLib's own compressor, byte-identical to it - see `tests/dxa_encode.rs`.
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
+//!
+//! ```
+//! use fenriir::dxa::lzss;
+//!
+//! let input = b"abcabcabcabc";
+//! let block = lzss::encode(input, false);
+//! assert_eq!(lzss::decoded_size(&block)?, input.len());
+//! assert_eq!(lzss::decode(&block)?, input);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::error::DxaError;
 use alloc::{vec, vec::Vec};
@@ -37,6 +47,7 @@ pub const fn decoded_size(src: &[u8]) -> Result<usize, DxaError> {
 /// [`DxaError::Truncated`] if the header is short or the stream ends mid-token, and
 /// [`DxaError::Corrupt`] if a back-reference points before the start of the output or a run
 /// overruns the declared output size.
+#[allow(clippy::too_many_lines)]
 pub fn decode(src: &[u8]) -> Result<Vec<u8>, DxaError> {
     let dest_size = decoded_size(src)?;
 

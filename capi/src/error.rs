@@ -1,15 +1,14 @@
 //! Error codes - one for every variant the Rust crate can fail with - and the text behind them.
+//!
+//! ```c
+//! if (error != FENRIIR_ERROR_OK) puts(fenriir_error_name(error));
+//! ```
 
-#![allow(
-    clippy::must_use_candidate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
+#[cfg(feature = "std")]
 use alloc::string::String;
-use core::{ffi::c_char, fmt::Display};
+use core::ffi::c_char;
+#[cfg(feature = "std")]
+use core::fmt::Display;
 use fenriir_core::error::{DxaError, ProError, WolfError, WolfxError};
 
 /// What went wrong, or [`FenriirError::Ok`].
@@ -181,15 +180,14 @@ mod last {
 
 /// Remember what went wrong on this thread, for [`fenriir_last_error_message`].
 ///
-/// Without `std` there is nowhere to keep it, so this does nothing.
+/// Without `std` there is nowhere to keep it, so this is only built with `std`.
+#[cfg(feature = "std")]
 pub(crate) fn remember(message: String) {
-    #[cfg(feature = "std")]
     last::set(message);
-    #[cfg(not(feature = "std"))]
-    drop(message);
 }
 
 /// The formatted text of a Rust error, for [`remember`].
+#[cfg(feature = "std")]
 pub(crate) fn describe(error: &impl Display) -> String {
     alloc::format!("{error}")
 }
@@ -249,7 +247,13 @@ pub extern "C" fn fenriir_error_name(error: i32) -> *const c_char {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_last_error_message(out_len: *mut usize) -> *const u8 {
     #[cfg(feature = "std")]
-    let (ptr, len) = last::with(|message| (message.as_ptr(), message.len()));
+    let (ptr, len) = last::with(|message| {
+        if message.is_empty() {
+            (c"".as_ptr().cast::<u8>(), 0)
+        } else {
+            (message.as_ptr(), message.len())
+        }
+    });
     #[cfg(not(feature = "std"))]
     let (ptr, len) = (c"".as_ptr().cast::<u8>(), 0);
 

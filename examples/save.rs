@@ -1,15 +1,3 @@
-//! Read a save into its records, check it writes back to the same bytes, and optionally write the
-//! decrypted payload out.
-//!
-//! ```text
-//! cargo run --release --example save -- <file.sav> [--game <game dir>] [--payload <out>]
-//! ```
-//!
-//! With the game's folder (which defaults to the one above the save's own `Save` folder) the
-//! variable database is printed by name - every number that is not zero and every string that is
-//! not empty, by type, row and field - which is where a game's gold, levels and items live.
-//! Nothing is written unless `--payload` is given.
-
 use fenriir::{
     game::{DataFiles, Game, parse_database},
     rpg::save::{Generation, RawSave, Save, variables::Value},
@@ -25,8 +13,20 @@ fn main() {
     let (mut game_dir, mut payload_out) = (None, None);
     while let Some(flag) = args.next() {
         match flag.as_str() {
-            "--game" => game_dir = args.next().map(PathBuf::from),
-            "--payload" => payload_out = args.next(),
+            "--game" => {
+                let Some(val) = args.next() else {
+                    eprintln!("--game requires a directory");
+                    std::process::exit(2);
+                };
+                game_dir = Some(PathBuf::from(val));
+            }
+            "--payload" => {
+                let Some(val) = args.next() else {
+                    eprintln!("--payload requires an output path");
+                    std::process::exit(2);
+                };
+                payload_out = Some(val);
+            }
             other => {
                 eprintln!("unknown option {other}");
                 std::process::exit(2);
@@ -63,7 +63,7 @@ fn main() {
     );
 
     match Save::from_raw(&raw) {
-        Ok(save) => {
+        Ok(mut save) => {
             println!(
                 "  file version {:#x}, title {}",
                 save.version,
@@ -88,12 +88,20 @@ fn main() {
                     .map_or_else(PathBuf::new, Path::to_path_buf)
             });
             print_variables(&save, &game_dir);
+
+            save.part1.name.set_text(b"Opening");
+            let edited = Save::parse(&save.dump()).expect("reading the edited save");
+            assert_eq!(edited.part1.name.text(), b"Opening");
         }
         Err(err) => println!("  not read into records: {err}"),
     }
 
     if let Some(out) = payload_out {
-        std::fs::write(&out, &raw.payload).expect("writing the payload");
+        use std::io::Write;
+        std::fs::File::create_new(&out)
+            .expect("creating the payload file")
+            .write_all(&raw.payload)
+            .expect("writing the payload");
         println!("  payload written to {out}");
     }
 }
@@ -106,7 +114,7 @@ fn print_variables(save: &Save, game_dir: &Path) {
     };
     let files = DataFiles::load(&game, &[]).expect("reading the game's archives");
     let decoded = files.decode_all().expect("decoding the data files");
-    let find = |name: &str| decoded.iter().find(|file| file.name == name);
+    let find = |name: &str| decoded.iter().find(|file| file.name.eq_ignore_ascii_case(name));
     let (Some(dat), Some(project)) = (find("BasicData/CDataBase.dat"), find("BasicData/CDataBase.project")) else {
         println!("  (the game has no CDataBase - values are not named)");
         return;

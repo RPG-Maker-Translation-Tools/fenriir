@@ -1,11 +1,3 @@
-//! Models and helpers shared by the wasm tests: small, hand-built, and needing no game.
-#![allow(
-    clippy::assert_is_empty,
-    clippy::cast_possible_truncation,
-    reason = "Fixtures use bounded values, intentional wire bytes and descriptive format names."
-)]
-#![allow(dead_code)]
-
 use fenriir::{
     crypt::datadecrypt::v2_0,
     dxa::{builder::Builder, detect::key_for, header::Generation},
@@ -19,8 +11,6 @@ use fenriir::{
 };
 use js_sys::{Array, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
-
-// -------------------------------------------------------------------------------- JS helpers
 
 /// A property of a JS object.
 pub fn get(object: &JsValue, name: &str) -> JsValue {
@@ -54,8 +44,9 @@ pub fn uint8(value: &JsValue) -> Vec<u8> {
 }
 
 /// A JS array of `Uint8Array`s.
-pub fn keys(keys: &[&[u8]]) -> Array {
-    keys.iter().map(|key| JsValue::from(Uint8Array::from(*key))).collect()
+pub fn keys(keys: &[&[u8]]) -> fenriir_wasm::ExtraKeysParam {
+    let array: Array = keys.iter().map(|key| JsValue::from(Uint8Array::from(*key))).collect();
+    JsValue::from(array).unchecked_into()
 }
 
 /// What a failed call throws, as the code the caller would branch on.
@@ -70,8 +61,6 @@ pub fn code_of<T, E: Into<JsValue>>(result: Result<T, E>) -> String {
         }
     }
 }
-
-// ----------------------------------------------------------------------------------- vectors
 
 pub fn bytes(text: &[u8]) -> Bytes<'static> {
     Bytes::from(text.to_vec())
@@ -125,8 +114,6 @@ pub fn u32s(bytes: &[u8]) -> Vec<u32> {
         .map(|&chunk| u32::from_le_bytes(chunk))
         .collect()
 }
-
-// ------------------------------------------------------------------------------------ models
 
 /// A 3x2 map with one event of one page holding the given commands.
 pub fn a_map_with(legacy: bool, commands: Vec<Command<'static>>) -> Map<'static> {
@@ -288,8 +275,6 @@ pub fn a_database() -> Database<'static> {
     }
 }
 
-// ------------------------------------------------------------------------------- wrapping
-
 /// A Wolf 2.x crypt header in front of an encrypted payload: seeds from header bytes 0, 3 and 9.
 pub fn wolf2_encrypt(header: &[u8], payload: &[u8]) -> Vec<u8> {
     let mut body = payload.to_vec();
@@ -308,8 +293,6 @@ pub const PRO_LOOKALIKE_MAP_HEADER: [u8; 20] = [
 
 /// The same for common events, whose header is 10 bytes.
 pub const PRO_LOOKALIKE_EVENTS_HEADER: [u8; 10] = [0xF9, 0x50, 0x19, 0x79, 0x5A, 0x4B, 0x00, 0x75, 0x00, 0xE1];
-
-// ------------------------------------------------------------------------------- archives
 
 /// Files of sizes around the boundaries the whole-archive ciphers work in, compressible and not.
 pub fn archive_files() -> Vec<(String, Vec<u8>)> {
@@ -333,8 +316,6 @@ pub fn wolf_archive(crypt_version: u16) -> Vec<u8> {
     }
     builder.finish().expect("building")
 }
-
-// ------------------------------------------------------------------------------ game files
 
 /// The files of a small pre-3.x game: an encrypted map, a plain map, encrypted common events and a
 /// database pair.

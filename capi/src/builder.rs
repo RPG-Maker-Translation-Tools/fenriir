@@ -1,8 +1,16 @@
 //! Writing archives: building one from scratch, or from an opened archive with changes.
+//!
+//! ```c
+//! FenriirBuilder* builder = fenriir_archive_rebuild(archive, &error);
+//! if (builder) {
+//!     FenriirBuffer bytes = fenriir_builder_finish(builder, &error);
+//!     fenriir_buffer_free(bytes);
+//! }
+//! ```
 
 use crate::{
     archive::generation_from,
-    buffer::{FenriirBuffer, buffer_result, fail, fail_with, input, succeed},
+    buffer::{FenriirBuffer, buffer_result, fail, fail_with, input, optional_input, succeed},
     error::FenriirError,
 };
 use alloc::boxed::Box;
@@ -97,10 +105,6 @@ pub unsafe extern "C" fn fenriir_builder_options_wolf(out: *mut FenriirEncodeOpt
 /// handle must have come from its matching constructor and not yet been freed. `error`, when
 /// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
-#[allow(
-    clippy::option_if_let_else,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 pub unsafe extern "C" fn fenriir_builder_new(generation: i32, error: *mut FenriirError) -> *mut FenriirBuilder {
     match generation_from(generation) {
         Some(generation) => {
@@ -242,7 +246,7 @@ pub unsafe extern "C" fn fenriir_builder_insert(
         return fail(error, FenriirError::NullArgument, false);
     };
     let (Some(path), Some(data)) = (unsafe { input(path, path_len, error) }, unsafe {
-        crate::buffer::optional_input(data, data_len, error)
+        optional_input(data, data_len, error)
     }) else {
         return false;
     };
@@ -278,7 +282,7 @@ pub unsafe extern "C" fn fenriir_builder_replace(
         return fail(error, FenriirError::NullArgument, false);
     };
     let (Some(path), Some(data)) = (unsafe { input(path, path_len, error) }, unsafe {
-        crate::buffer::optional_input(data, data_len, error)
+        optional_input(data, data_len, error)
     }) else {
         return false;
     };
@@ -338,10 +342,6 @@ pub unsafe extern "C" fn fenriir_builder_set_entry_meta(
 /// handle must have come from its matching constructor and not yet been freed. `error`, when
 /// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
-#[allow(
-    clippy::option_if_let_else,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 pub unsafe extern "C" fn fenriir_builder_finish(
     builder: *mut FenriirBuilder,
     error: *mut FenriirError,

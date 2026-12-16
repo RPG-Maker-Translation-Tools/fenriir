@@ -1,9 +1,14 @@
 //! `.wolfx` files: cracking their keys out of a game's own event scripts, and the primitives that
 //! needs.
+//!
+//! ```c
+//! FenriirDictionary* dict = fenriir_datafiles_wolfx_dictionary(files, &error);
+//! if (dict) fenriir_dictionary_free(dict);
+//! ```
 
 use crate::{
     buffer::{FenriirBuffer, fail, fail_with, input, lend, optional_input, succeed},
-    data::{Failure, FenriirDecoded, finish},
+    data::{FenriirDecoded, finish},
     error::FenriirError,
 };
 use alloc::{
@@ -239,10 +244,7 @@ pub unsafe extern "C" fn fenriir_dictionary_to_json(
             .collect(),
     };
 
-    finish(
-        error,
-        serde_json::to_vec(&json).map_err(|err| Failure::new(FenriirError::Json, alloc::format!("{err}"))),
-    )
+    finish(error, crate::data::to_json(&json))
 }
 
 /// Build a dictionary out of a game's own event scripts: every map page and common event among
@@ -257,10 +259,6 @@ pub unsafe extern "C" fn fenriir_dictionary_to_json(
 /// handle must have come from its matching constructor and not yet been freed. `error`, when
 /// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
-#[allow(
-    clippy::too_long_first_doc_paragraph,
-    reason = "Keep the complete format and ownership contract together."
-)]
 pub unsafe extern "C" fn fenriir_wolfx_harvest(
     files: *const *const FenriirDecoded,
     count: usize,
@@ -299,7 +297,7 @@ pub unsafe extern "C" fn fenriir_wolfx_harvest(
     FenriirDictionary::from_inner(dictionary)
 }
 
-// -------------------------------------------------------------------------------- cracking
+
 
 /// A decrypted `.wolfx` file and the parameters that opened it. Free it with
 /// [`fenriir_cracked_free`].
@@ -460,9 +458,9 @@ pub unsafe extern "C" fn fenriir_cracked_magic_int(cracked: *const FenriirCracke
     unsafe { cracked.as_ref() }.map_or(0, |cracked| cracked.inner.magic_int)
 }
 
-// ------------------------------------------------------------------------------- primitives
 
-/// The 32-bit FNV-1 hash `.wolfx` files use.
+
+/// The 32-bit FNV-1 hash `.wolfx` files use. `data` may be null only when `len` is zero.
 ///
 /// # Safety
 ///
@@ -472,7 +470,7 @@ pub unsafe extern "C" fn fenriir_cracked_magic_int(cracked: *const FenriirCracke
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_wolfx_fnv1(data: *const u8, len: usize) -> u32 {
     if data.is_null() {
-        return wolfx::fnv1(&[]);
+        return if len == 0 { wolfx::fnv1(&[]) } else { 0 };
     }
     // SAFETY: the caller promises `data` is valid for `len` bytes.
     wolfx::fnv1(unsafe { core::slice::from_raw_parts(data, len) })
@@ -570,6 +568,9 @@ pub unsafe extern "C" fn fenriir_wolfx_validate_checksum(payload: *const u8, len
         return false;
     };
     let payload = if payload.is_null() {
+        if len != 0 {
+            return false;
+        }
         &[]
     } else {
         // SAFETY: the caller promises `payload` is valid for `len` bytes.

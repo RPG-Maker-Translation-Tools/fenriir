@@ -1,22 +1,12 @@
-#![allow(
-    clippy::missing_const_for_fn,
-    reason = "wasm-bindgen exports cannot be const functions."
-)]
 //! `.wolfx` files: cracking their keys out of a game's own event scripts, and the primitives that
 //! needs.
+//!
+//! ```js
+//! const cracked = dictionary.crack(bytes);
+//! const payload = cracked.payload;
+//! cracked.free();
+//! ```
 
-#![allow(
-    clippy::missing_errors_doc,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::must_use_candidate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::use_self,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 use crate::{
     data::Decoded,
     error::{Failure, Result},
@@ -42,7 +32,7 @@ pub struct Dictionary {
 
 impl Dictionary {
     /// Record every value a map's pages or the common events assign, and every `.wolfx` key they set.
-    pub(crate) fn harvest(&mut self, decoded: &Decoded) -> Result<()> {
+    pub(crate) fn harvest(&mut self, decoded: &fenriir::rpg::coder::Decoded<'_>) -> Result<()> {
         let mut cursor = decoded.cursor();
         match decoded.file_type() {
             CoderFileType::Map => {
@@ -112,7 +102,7 @@ impl Dictionary {
     /// script of a game to build the dictionary cracking needs.
     #[wasm_bindgen(js_name = addFile)]
     pub fn add_file(&mut self, decoded: &Decoded) -> Result<()> {
-        self.harvest(decoded)
+        self.harvest(decoded.inner())
     }
 
     /// How much the dictionary holds: `{ keys, stringVariables, stringValues, intVariables,
@@ -170,7 +160,13 @@ impl Dictionary {
     /// Throws code `WolfxNoKey` when nothing in the dictionary works.
     pub fn crack(&mut self, enc: &[u8]) -> Result<Cracked> {
         let cracked = wolfx::crack(enc, &self.inner, self.hint.as_ref())?;
-        self.hint = Some(cracked.clone());
+        self.hint = Some(WolfxCracked {
+            data: Vec::new(),
+            key: cracked.key.clone(),
+            magic_str: cracked.magic_str.clone(),
+            magic_int: cracked.magic_int,
+            data_offset: cracked.data_offset,
+        });
         Ok(Cracked { inner: cracked })
     }
 }
@@ -181,7 +177,7 @@ impl Default for Dictionary {
     }
 }
 
-// -------------------------------------------------------------------------------- cracking
+
 
 /// A decrypted `.wolfx` file and the parameters that opened it. Call `free()` when done.
 #[wasm_bindgen]
@@ -230,7 +226,7 @@ pub fn wolfx_decrypt(enc: &[u8], key: &[u8], magic_str: &[u8], magic_int: u32) -
     })
 }
 
-// ------------------------------------------------------------------------------- primitives
+
 
 fn static_blob_arg(blob: &[u8]) -> Result<&[u8; STATIC_BLOB_SIZE]> {
     blob.try_into()

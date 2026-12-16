@@ -1,9 +1,3 @@
-//! The `.wolfx` cracker, as far as it can be checked without a `.wolfx` file. No Wolf Pro game with
-//! `.wolfx` files is in this repository, there is no reference to compare the cipher against, and
-//! building a file by running the cipher backwards would only test this crate against itself. So
-//! what is pinned here is what has an independent definition, and the failure modes; the cipher
-//! itself is shown right by a real Pro game's files opening.
-
 use fenriir::{
     error::WolfxError,
     rpg::{
@@ -36,10 +30,6 @@ fn rejects_a_file_that_is_not_wolfx() {
 }
 
 #[test]
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 fn a_dictionary_without_the_answer_finds_no_key() {
     // Something that opens like a `.wolfx` file and is not one any key opens.
     let mut file = wolfx::MAGIC.to_vec();
@@ -170,10 +160,6 @@ const WOLFX_NO_VARS: &[u8] = &[
 ];
 
 #[test]
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 fn decrypt_and_crack_synthetic_wolfx_roundtrip_and_errors() {
     let payload: Vec<u8> = (0..64u32).map(|i| (i * 17 + 3) as u8).collect();
     let key = b"my_wolfx_key";

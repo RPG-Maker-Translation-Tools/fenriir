@@ -1,5 +1,6 @@
 //! DXA archives. The input is read as an archive, trying the fixtures' keys and every known one, and is also packed
 //! into a new archive that must read back unchanged.
+
 use fenriir::dxa::{Archive, builder::Builder, detect, header::Generation};
 
 /// Keys of the fixtures and seeds.
@@ -7,6 +8,8 @@ const KEYS: [&[u8]; 3] = [b"fenriir-v5-test-key", b"fenriir-v6-test-key", b"fenr
 
 /// Bounds the work a single input can cost; the library's own limits are what's under test.
 const MAX_SIZE: u64 = 1 << 22;
+/// Bounds total decompressed bytes across all entries in a single archive.
+const MAX_TOTAL: u64 = 8 << 20;
 
 fn main() {
     afl::fuzz!(|data: &[u8]| {
@@ -20,15 +23,22 @@ fn read(data: &[u8]) {
         return;
     };
     let mut small = true;
+    let mut total_size = 0u64;
     for entry in archive.entries() {
-        small &= entry.size <= MAX_SIZE;
+        total_size = total_size.saturating_add(entry.size);
+        small &= entry.size <= MAX_SIZE && total_size <= MAX_TOTAL;
     }
+    let mut read_total = 0u64;
     for entry in archive
         .entries()
         .iter()
         .take(256)
         .filter(|entry| entry.size <= MAX_SIZE)
     {
+        if read_total.saturating_add(entry.size) > MAX_TOTAL {
+            break;
+        }
+        read_total = read_total.saturating_add(entry.size);
         let _ = archive.read(entry);
         let _ = archive.read_raw(entry);
     }

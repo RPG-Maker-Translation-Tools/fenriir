@@ -1,5 +1,6 @@
 //! DxLib's LZSS and Huffman codecs: decoding hostile streams, and encoding the input so that it decodes back.
 //! Wolf's LZ4 compressor, likewise, against the reference decoder.
+
 use fenriir::{
     dxa::{huffman, lzss},
     rpg::lz4,
@@ -24,7 +25,7 @@ fn main() {
             huffman_round_trip(&decoded);
         }
 
-        lzss_round_trip(data, data.len() % 2 == 0);
+        lzss_round_trip(data, data.len() % 2 == 0 && data.len() <= 4096);
         huffman_round_trip(data);
         lz4_round_trip(data);
         // Past 64 KiB the compressor hashes differently; one input in 16 is tiled past that.

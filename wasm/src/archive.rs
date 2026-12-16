@@ -1,29 +1,15 @@
-#![allow(
-    clippy::missing_const_for_fn,
-    reason = "wasm-bindgen exports cannot be const functions."
-)]
 //! Opened archives, key detection, and the table of keys Wolf ships with.
+//!
+//! ```js
+//! const archive = new api.Archive(bytes);
+//! console.log(archive.entries());
+//! archive.free();
+//! ```
 
-#![allow(
-    clippy::float_cmp,
-    reason = "Exact equality is required for round trips or generated wasm bindings."
-)]
-#![allow(
-    clippy::missing_errors_doc,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::must_use_candidate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::use_self,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 use crate::{
     builder::Builder,
     error::{Failure, Result},
-    js::{byte_arrays, bytes, maybe_number, number, object},
+    js::{ExtraKeysParam, byte_arrays, bytes, maybe_number, number, object},
 };
 use fenriir::dxa::{
     Archive as DxaArchive, Entry,
@@ -114,7 +100,7 @@ impl Archive {
     /// an archive whose key is not one of the known ones. A Wolf Pro game's key is derived from a
     /// carrier file in its data folder: `proDxarcKey` recovers it.
     #[wasm_bindgen(constructor)]
-    pub fn new(bytes: Vec<u8>, extra_keys: Option<Array>) -> Result<Archive> {
+    pub fn new(bytes: Vec<u8>, extra_keys: Option<ExtraKeysParam>) -> Result<Archive> {
         let extra_owned = byte_arrays(extra_keys)?;
 
         let extra: Vec<&[u8]> = extra_owned.iter().map(Vec::as_slice).collect();
@@ -171,7 +157,6 @@ impl Archive {
 
     /// The offset the entries' data addresses are relative to.
     #[wasm_bindgen(getter, js_name = dataStart)]
-    #[allow(clippy::cast_precision_loss)]
     pub fn data_start(&self) -> f64 {
         self.inner.data_start() as f64
     }
@@ -236,7 +221,7 @@ impl Archive {
     }
 }
 
-// ----------------------------------------------------------------------------------- detection
+
 
 fn known_key_object(known: &KnownKey) -> JsValue {
     object([
@@ -258,7 +243,7 @@ fn known_key_object(known: &KnownKey) -> JsValue {
 /// - `key`: the key that opens the archive - absent for `"needsProKey"`;
 /// - `name`: the built-in key's name, for `"known"`.
 #[wasm_bindgen(js_name = detect, unchecked_return_type = "Detected")]
-pub fn detect_archive(input: &[u8], extra_keys: Option<Array>) -> Result<JsValue> {
+pub fn detect_archive(input: &[u8], extra_keys: Option<ExtraKeysParam>) -> Result<JsValue> {
     let extra_owned = byte_arrays(extra_keys)?;
     let extra: Vec<&[u8]> = extra_owned.iter().map(Vec::as_slice).collect();
     let detected = detect::detect(input, &extra)?;

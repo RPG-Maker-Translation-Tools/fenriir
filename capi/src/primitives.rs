@@ -1,8 +1,15 @@
 //! The building blocks, as bytes in and bytes out: DXA's codecs and key derivations, LZ4, the
 //! Wolf 2.x file cipher, Wolf's SHA-512, and the three random number generators Wolf uses.
+//!
+//! ```c
+//! FenriirRng* rng = fenriir_rng_new(FENRIIR_RNG_KIND_MSVC, 1, &error);
+//! uint8_t seed;
+//! if (rng && fenriir_rng_next_u8(rng, &seed)) printf("%u", (unsigned)seed);
+//! fenriir_rng_free(rng);
+//! ```
 
 use crate::{
-    buffer::{FenriirBuffer, buffer_result, fail, input, optional_input, succeed},
+    buffer::{FenriirBuffer, buffer_result, fail, fail_with, input, optional_input, succeed},
     error::FenriirError,
 };
 use alloc::{boxed::Box, vec::Vec};
@@ -19,7 +26,7 @@ fn bytes_out(error: *mut FenriirError, bytes: Vec<u8>) -> FenriirBuffer {
     FenriirBuffer::from_vec(bytes)
 }
 
-// ------------------------------------------------------------------------------------ codecs
+
 
 /// LZSS-compress `src` the way DxLib does. `max_press` searches harder: slower and smaller, and not
 /// what Wolf ships.
@@ -87,7 +94,7 @@ pub unsafe extern "C" fn fenriir_lzss_decoded_size(
             succeed(error);
             true
         }
-        Err(err) => crate::buffer::fail_with(error, FenriirError::from(&err), &err, false),
+        Err(err) => fail_with(error, FenriirError::from(&err), &err, false),
     }
 }
 
@@ -152,7 +159,7 @@ pub unsafe extern "C" fn fenriir_huffman_decoded_size(
             succeed(error);
             true
         }
-        Err(err) => crate::buffer::fail_with(error, FenriirError::from(&err), &err, false),
+        Err(err) => fail_with(error, FenriirError::from(&err), &err, false),
     }
 }
 
@@ -179,9 +186,9 @@ pub const extern "C" fn fenriir_lz4_compress_bound(len: usize) -> usize {
     lz4::compress_bound(len)
 }
 
-// ------------------------------------------------------------------------------------ keys
 
-/// The CRC-32 DxLib uses.
+
+/// The CRC-32 DxLib uses. `data` may be null only when `len` is zero.
 ///
 /// # Safety
 ///
@@ -191,7 +198,7 @@ pub const extern "C" fn fenriir_lz4_compress_bound(len: usize) -> usize {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_crc32(data: *const u8, len: usize) -> u32 {
     if data.is_null() {
-        return key::crc32(&[]);
+        return if len == 0 { key::crc32(&[]) } else { 0 };
     }
     // SAFETY: the caller promises `data` is valid for `len` bytes.
     key::crc32(unsafe { core::slice::from_raw_parts(data, len) })
@@ -269,7 +276,7 @@ pub unsafe extern "C" fn fenriir_key_apply(
     bytes_out(error, copy)
 }
 
-// ---------------------------------------------------------------------------- Wolf 2.x cipher
+
 
 fn wolf2(
     data: *const u8,
@@ -327,7 +334,7 @@ pub unsafe extern "C" fn fenriir_wolf2_encrypt(
     wolf2(data, len, seeds, error, v2_0::encrypt)
 }
 
-// ------------------------------------------------------------------------------------ SHA-512
+
 
 /// Wolf's SHA-512 as eight 64-bit words, written to `out`. This is **not** FIPS 180-4 SHA-512 - it
 /// has other initial values and a changed round function, and its digests match no standard tool's.
@@ -339,12 +346,8 @@ pub unsafe extern "C" fn fenriir_wolf2_encrypt(
 /// handle must have come from its matching constructor and not yet been freed. `error`, when
 /// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
-#[allow(
-    clippy::too_long_first_doc_paragraph,
-    reason = "Keep the complete format and ownership contract together."
-)]
 pub unsafe extern "C" fn fenriir_sha512_hash(data: *const u8, len: usize, out: *mut u64) -> bool {
-    if out.is_null() {
+    if out.is_null() || (data.is_null() && len != 0) {
         return false;
     }
     let data = if data.is_null() {
@@ -376,7 +379,7 @@ pub unsafe extern "C" fn fenriir_sha512_digest(data: *const u8, len: usize, erro
     bytes_out(error, sha512::digest(&sha512::hash(data)).to_vec())
 }
 
-// ------------------------------------------------------------------------------------- RNGs
+
 
 /// Which generator a [`FenriirRng`] is.
 #[repr(C)]

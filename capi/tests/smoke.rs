@@ -1,11 +1,3 @@
-//! The C API, called the way C would call it.
-//!
-//! The point is the ownership: an archive borrows out of a buffer it owns, so opening and freeing
-//! one has to be exercised, as does freeing every buffer handed out. Run these under Miri or a
-//! sanitiser and they are worth rather more than they look.
-//!
-//! The archive tests build their own small archive, so nothing here needs a game on disk.
-
 use fenriir::{
     FenriirBuffer, FenriirError, FenriirFileType, fenriir_archive_entry_count, fenriir_archive_entry_name,
     fenriir_archive_entry_size, fenriir_archive_free, fenriir_archive_key, fenriir_archive_open, fenriir_archive_read,
@@ -189,21 +181,18 @@ fn a_map_goes_to_json_and_back_to_the_same_bytes() {
 fn a_database_is_refused_by_the_single_file_entry_point() {
     // It needs both halves, so it has its own function; asking for it here is an error rather
     // than a silent half-answer.
-    let mut error = FenriirError::Ok;
-    let input = [0u8; 16];
-
-    let buffer = unsafe {
-        fenriir_to_json(
-            input.as_ptr(),
-            input.len(),
-            FenriirFileType::Database as i32,
-            &raw mut error,
-        )
-    };
-
-    assert!(buffer.data.is_null());
-    assert_eq!(error, FenriirError::OutOfRange);
-    unsafe { fenriir_buffer_free(buffer) };
+    for file_type in [
+        FenriirFileType::Database,
+        FenriirFileType::Project,
+        FenriirFileType::TilesetData,
+    ] {
+        let mut error = FenriirError::Ok;
+        let input = [0x01u8, 0x50, 0x00];
+        let buffer = unsafe { fenriir_to_json(input.as_ptr(), input.len(), file_type as i32, &raw mut error) };
+        assert!(buffer.data.is_null());
+        assert_eq!(error, FenriirError::OutOfRange);
+        unsafe { fenriir_buffer_free(buffer) };
+    }
 }
 
 #[test]

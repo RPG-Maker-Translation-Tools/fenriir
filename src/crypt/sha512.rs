@@ -1,14 +1,17 @@
-//! Wolf's SHA-512, used only by the Wolf 3.5 Pro data-file decryptor.
+//! Compute Wolf 3.5 Pro's modified SHA-512 hash. Pass the words returned by
+//! [`hash`] to [`digest`] for the lowercase hexadecimal bytes stored by Wolf.
 //!
-//! Three deliberate deviations from FIPS 180-4, all of which change every digest:
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
+//! For whole files, use [`Decoded::load`](crate::rpg::coder::Decoded::load) and [`dxa::detect::open`](crate::dxa::detect::open).
 //!
-//! - the initial hash values are not the FIPS square-root constants but an ad-hoc table;
-//! - the round function carries an extra `^ (s[4] >> 3)` term inside `temp1`;
-//! - the feed-forward XORs each working variable with `0x123456789ABCDEF0` before adding.
+//! ```
+//! use fenriir::crypt::sha512;
 //!
-//! The round constants and the padding are stock. Callers consume the result as the **lowercase
-//! hex string** - the AES key and IV are sliced out of the ASCII digits, not the raw digest bytes
-//! - so [`digest`] returns exactly that.
+//! let hex = sha512::digest(&sha512::hash(b"example"));
+//! assert_eq!(hex.len(), 128);
+//! assert!(hex.iter().all(u8::is_ascii_hexdigit));
+//! ```
 
 use crate::rng::MsvcRand;
 
@@ -153,7 +156,7 @@ pub fn hash(msg: &[u8]) -> [u64; 8] {
 
         // The XOR before the add is WolfRPG's too.
         for (hi, si) in h.iter_mut().zip(s) {
-            *hi = hi.wrapping_add(si ^ 0x123456789ABCDEF0);
+            *hi = hi.wrapping_add(si ^ 0x1234_5678_9ABC_DEF0);
         }
     }
 

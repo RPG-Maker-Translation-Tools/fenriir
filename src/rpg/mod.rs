@@ -1,21 +1,18 @@
-//! Wolf's project data files - maps, databases, common events and `Game.dat` - and its save files.
+//! Read and edit maps, common events, databases, game settings and saves.
 //!
-//! The project files sit *inside* an archive, and are separately encrypted - see [`coder`] for
-//! undoing that. A save is a loose file with a cipher of its own, and has its own codec: see [`save`].
+//! For project files, call [`coder::Decoded::load`] and pass its cursor to the
+//! matching parser. After editing, validate the model and give its dumped bytes
+//! to [`encoder::DataFile`]. For a `.sav` file, go directly to [`save::Save::parse`].
 //!
-//! Every type here both parses and writes: a `parse` reads one out of a [`coder::Cursor`], and a
-//! `dump` writes it back through a [`coder::Sink`]. Both ends of that trade are the file's own
-//! binary wire format - `dump` produces raw bytes fit to write straight into an archive, never
-//! text of any kind. Writing produces the *decoded* form, and a value that came straight out of a
-//! parse writes back byte for byte, which is what `examples/fixture_check.rs` checks against a
-//! real game.
+//! ```no_run
+//! use fenriir::rpg::{coder::{Decoded, FileType}, map::Map};
 //!
-//! To get from there back to what was on disk - the encryption and the LZ4 layer re-applied - hand
-//! the [`coder::Decoded`] and the new payload to [`encoder::DataFile`], which replays every layer
-//! the decode peeled off.
-//!
-//! Serialization to a text format (JSON, YAML, ...) is a wholly separate concern, behind the
-//! `serde` feature - see `serde_impl`.
+//! let bytes = std::fs::read("Map001.mps")?;
+//! let decoded = Decoded::load(&bytes, FileType::Map, None)?;
+//! let map = Map::parse(&mut decoded.cursor())?;
+//! println!("{} x {} tiles", map.width, map.height);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 pub mod bytes;
 pub mod coder;

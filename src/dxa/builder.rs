@@ -1,13 +1,17 @@
-//! Writing DXA archives: the mirror of [`Archive::open`](super::Archive::open).
+//! Pack files with [`Builder::new`] and [`Builder::insert`]. To edit an existing archive,
+//! use [`Archive::rebuild`](super::Archive::rebuild) and [`Builder::replace`].
+//! [`Builder::finish`] consumes the builder and returns the archive bytes.
 //!
-//! A [`Builder`] holds a tree of directories and files and lays it back out exactly as DxLib's
-//! `EncodeArchive` does - the same table order, the same padding, the same per-file keys, the same
-//! compression decisions. [`Archive::rebuild`](super::Archive::rebuild) fills one in from an
-//! archive that was just read, so an untouched archive round-trips **byte for byte**;
-//! `tests/dxa_archive_encode.rs` holds that against archives DxLib itself produced.
+//! ```
+//! use fenriir::dxa::{Archive, builder::Builder, header::Generation};
 //!
-//! Nothing requires an original: [`Builder::new`] takes an empty tree and [`Builder::insert`] puts
-//! arbitrary bytes at an arbitrary path, so an archive can be built from nothing at all.
+//! let mut builder = Builder::new(Generation::V8).key(b"demo");
+//! builder.insert(b"Notes/readme.txt", b"Hello".to_vec())?;
+//! let bytes = builder.finish()?;
+//! let archive = Archive::open(&bytes, b"demo")?;
+//! assert_eq!(archive.read(&archive.entries()[0])?, b"Hello");
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::{
     dxa::{
@@ -43,10 +47,7 @@ const PRESS_RATIO_LIMIT: f64 = 0.90;
 /// [`Options::wolf`] is what Wolf's own packer uses - `EncodeArchiveOneDirectoryWolf` hard-codes
 /// every one of these except `press`, which its caller always passes as `true`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[allow(
-    clippy::struct_excessive_bools,
-    reason = "these are DxLib's four independent encode knobs"
-)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct Options {
     /// Run the LZ pass over file data, and over the header tables.
     pub press: bool,
@@ -157,6 +158,8 @@ pub struct Builder {
     reserve: [u8; 15],
     key_string: Vec<u8>,
     options: Options,
+    /// Per-directory child index: uppercased directory path -> (children len, uppercased name -> index).
+    dir_index: BTreeMap<Vec<u8>, (usize, BTreeMap<Vec<u8>, usize>)>,
     /// The archive root. Its own name is always empty.
     pub root: Dir,
 }
@@ -178,6 +181,7 @@ impl Builder {
             reserve: [0; 15],
             key_string: Vec::new(),
             options: Options::wolf(),
+            dir_index: BTreeMap::new(),
             root: Dir::default(),
         }
     }
@@ -211,6 +215,12 @@ impl Builder {
         self.options
     }
 
+    /// Replace the archive root tree and drop the cached child index.
+    pub fn set_root(&mut self, root: Dir) {
+        self.root = root;
+        self.dir_index.clear();
+    }
+
     /// Put `data` at `path`, creating directories along the way.
     ///
     /// `path` is `/`- or `\`-separated raw bytes in the archive's code page - see
@@ -240,19 +250,28 @@ impl Builder {
         }
 
         let mut here = &mut self.root;
+        let mut dir_key = Vec::new();
         for part in dirs {
-            let at = here.children.iter().position(|c| same_name(c.name(), part));
-            let at = match at {
-                Some(at) => at,
-                None => {
-                    here.children.push(Node::Dir(Dir {
-                        name: (*part).to_vec(),
-                        attributes: ATTRIBUTE_DIRECTORY,
-                        time: [0; 3],
-                        children: Vec::new(),
-                    }));
-                    here.children.len() - 1
-                }
+            let part_upper: Vec<u8> = header::uppercased(part).collect();
+            let at = find_child_indexed(&mut self.dir_index, &dir_key, &here.children, &part_upper, part);
+            let at = if let Some(at) = at {
+                at
+            } else {
+                let at = here.children.len();
+                here.children.push(Node::Dir(Dir {
+                    name: (*part).to_vec(),
+                    attributes: ATTRIBUTE_DIRECTORY,
+                    time: [0; 3],
+                    children: Vec::new(),
+                }));
+                record_child(
+                    &mut self.dir_index,
+                    &dir_key,
+                    part_upper.clone(),
+                    at,
+                    here.children.len(),
+                );
+                at
             };
             match &mut here.children[at] {
                 Node::Dir(d) => here = d,
@@ -263,21 +282,31 @@ impl Builder {
                     });
                 }
             }
+            if !dir_key.is_empty() {
+                dir_key.push(0);
+            }
+            dir_key.extend_from_slice(&part_upper);
         }
 
-        match here.children.iter_mut().find(|c| same_name(c.name(), name)) {
-            Some(Node::File(file)) => file.set_data(data),
-            Some(Node::Dir(_)) => {
-                return Err(DxaError::Invalid {
-                    what: "path names a directory",
-                });
+        let name_upper: Vec<u8> = header::uppercased(name).collect();
+        if let Some(at) = find_child_indexed(&mut self.dir_index, &dir_key, &here.children, &name_upper, name) {
+            match &mut here.children[at] {
+                Node::File(file) => file.set_data(data),
+                Node::Dir(_) => {
+                    return Err(DxaError::Invalid {
+                        what: "path names a directory",
+                    });
+                }
             }
-            None => here.children.push(Node::File(File {
+        } else {
+            let at = here.children.len();
+            here.children.push(Node::File(File {
                 name: (*name).to_vec(),
                 attributes: 0,
                 time: [0; 3],
                 data,
-            })),
+            }));
+            record_child(&mut self.dir_index, &dir_key, name_upper, at, here.children.len());
         }
         Ok(())
     }
@@ -601,7 +630,9 @@ impl Writer {
 
         let size = data.len() as u64;
         // An LZ stream records both of its lengths in 32 bits; half that leaves room for expansion.
+        // DXA v1's 40-byte file header has no `press_data_size` field, so v1 entries stay uncompressed.
         let may_press = options.press
+            && self.builder.version >= 2
             && size <= u64::from(u32::MAX / 2)
             && (always_press || size < LARGE_FILE)
             && (always_press || !matches!(extension, Some(e) if in_list(e, &NO_PRESS_EXTENSIONS)));
@@ -610,7 +641,6 @@ impl Writer {
             let pressed = lzss::encode(data, options.max_press);
             // DxLib compares in `f64`; at these sizes the conversion is exact either way, but
             // matching the comparison it actually makes is the point.
-            #[allow(clippy::cast_precision_loss)]
             let ratio = pressed.len() as f64 / size as f64;
 
             if always_press || ratio <= PRESS_RATIO_LIMIT {
@@ -763,9 +793,7 @@ impl Writer {
 
         // v7/v8 leave the final header in the clear; everything older XORs it at position 0.
         if !matches!(generation, Generation::V8) {
-            let mut header_bytes = out[..head_size].to_vec();
-            Cipher::Xor.apply(&mut header_bytes, 0, file_key);
-            out[..head_size].copy_from_slice(&header_bytes);
+            Cipher::Xor.apply(&mut out[..head_size], 0, file_key);
         }
 
         // Wolf 3.31 and later wrap the whole finished archive in one more layer.
@@ -780,6 +808,48 @@ impl Writer {
 /// Whether two names are one file to the game, which compares their uppercased forms.
 fn same_name(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && header::uppercased(a).eq(header::uppercased(b))
+}
+
+fn find_child_indexed(
+    index: &mut BTreeMap<Vec<u8>, (usize, BTreeMap<Vec<u8>, usize>)>,
+    dir_key: &[u8],
+    children: &[Node],
+    name_upper: &[u8],
+    raw_name: &[u8],
+) -> Option<usize> {
+    let entry = index.entry(dir_key.to_vec()).or_insert_with(|| (0, BTreeMap::new()));
+    if entry.0 != children.len() {
+        rebuild_dir_index(entry, children);
+    }
+    if let Some(&at) = entry.1.get(name_upper) {
+        if children.get(at).is_some_and(|c| same_name(c.name(), raw_name)) {
+            return Some(at);
+        }
+        rebuild_dir_index(entry, children);
+        return entry.1.get(name_upper).copied();
+    }
+    None
+}
+
+fn rebuild_dir_index(entry: &mut (usize, BTreeMap<Vec<u8>, usize>), children: &[Node]) {
+    entry.1.clear();
+    for (at, child) in children.iter().enumerate() {
+        entry.1.entry(header::uppercased(child.name()).collect()).or_insert(at);
+    }
+    entry.0 = children.len();
+}
+
+fn record_child(
+    index: &mut BTreeMap<Vec<u8>, (usize, BTreeMap<Vec<u8>, usize>)>,
+    dir_key: &[u8],
+    name_upper: Vec<u8>,
+    at: usize,
+    new_len: usize,
+) {
+    if let Some(entry) = index.get_mut(dir_key) {
+        entry.1.insert(name_upper, at);
+        entry.0 = new_len;
+    }
 }
 
 /// The last three bytes of a name, as DxLib's extension test uses them.

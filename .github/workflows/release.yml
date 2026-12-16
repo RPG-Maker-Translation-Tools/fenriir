@@ -45,6 +45,7 @@ jobs:
 
           - C library: [capi/README.md](https://github.com/@REPO@/blob/@TAG@/capi/README.md)
           - WASM: [wasm/README.md](https://github.com/@REPO@/blob/@TAG@/wasm/README.md)
+          - Python: [python/README.md](https://github.com/@REPO@/blob/@TAG@/python/README.md). Download the wheel for your platform and run `python -m pip install path/to/file.whl`.
           - Rust crate: [README.md](https://github.com/@REPO@/blob/@TAG@/README.md)
 
           | Archive | Contents |
@@ -54,8 +55,11 @@ jobs:
           | `fenriir-x86_64-pc-windows-msvc-std.tar.gz` | Windows x86_64 C library with `std`: `fenriir.dll`, `fenriir.dll.lib`, `fenriir.lib`, `fenriir.pdb`, header |
           | `fenriir-x86_64-pc-windows-msvc-nostd.tar.gz` | The same Windows C library without `std` |
           | `fenriir-wasm.tar.gz` | Wasm package for `--target web` |
+          | `*cp310-abi3-win_amd64.whl` | Standard CPython 3.10+, Windows x86-64 |
+          | `*cp310-abi3-manylinux_2_28_x86_64.whl` | Standard CPython 3.10+, Linux x86-64, glibc 2.28+ |
+          | `*cp310-abi3-musllinux_1_2_x86_64.whl` | Standard CPython 3.10+, Linux x86-64, musl 1.2+ |
 
-          Each archive includes LICENSE.md. SHA256SUMS.txt lists the SHA-256 of each archive. All changes: [CHANGELOG.md](https://github.com/@REPO@/blob/@TAG@/CHANGELOG.md)
+          Each package includes LICENSE.md. SHA256SUMS.txt lists the SHA-256 of each package. All changes: [CHANGELOG.md](https://github.com/@REPO@/blob/@TAG@/CHANGELOG.md)
           EOF
           sed -i "s|@REPO@|$GH_REPO|g; s|@TAG@|$TAG|g" notes.md
           gh run download "$RUN_ID" --pattern 'dist-*' --dir dist
@@ -63,5 +67,11 @@ jobs:
           find dist -name '*.tar.gz' -exec mv -t assets {} +
           archives=(assets/*.tar.gz)
           [[ "${#archives[@]}" -eq 5 && -f "${archives[0]}" ]]
-          (cd assets && sha256sum *.tar.gz > SHA256SUMS.txt)
+          wheels=(dist/dist-python-*/*.whl)
+          [[ "${#wheels[@]}" -eq 3 ]]
+          prefix="fenriir-$VERSION-cp310-abi3"
+          cp "dist/dist-python-windows-2025/$prefix-win_amd64.whl" \
+             "dist/dist-python-ubuntu-24.04/$prefix-manylinux_2_28_x86_64.whl" \
+             "dist/dist-python-x86_64-unknown-linux-musl/$prefix-musllinux_1_2_x86_64.whl" assets/
+          (cd assets && sha256sum *.tar.gz *.whl > SHA256SUMS.txt)
           gh release create "$TAG" --target "$SHA" --notes-file notes.md assets/*

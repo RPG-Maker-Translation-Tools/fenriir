@@ -1,14 +1,19 @@
-//! Wolf's ChaCha20, used by crypt versions `0x64` and `0xC8`.
+//! Transform part of a Wolf archive with [`Cipher::apply_at`]. Create a fresh
+//! [`Cipher`] for each absolute byte offset because the call advances its counter.
 //!
-//! The core permutation is stock ChaCha20, but the framing is not, and none of the differences is
-//! optional:
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
+//! For whole files, use [`Decoded::load`](crate::rpg::coder::Decoded::load) and [`dxa::detect::open`](crate::dxa::detect::open).
 //!
-//! - the block counter starts at **1**, not 0;
-//! - the counter is treated as **64-bit**, spilling into the first nonce word on overflow, which
-//!   RFC 8439 does not do;
-//! - [`Cipher::apply_at`] takes an absolute stream position, adding `pos / 64` to the counter and
-//!   starting the XOR at `pos % 64`, because DxLib calls the cipher per file chunk with the
-//!   archive-absolute offset rather than from the start of a stream.
+//! ```
+//! use fenriir::crypt::chacha20::Cipher;
+//!
+//! let (key, nonce) = ([1; 32], [2; 12]);
+//! let mut chunk = *b"example";
+//! Cipher::new(&key, &nonce).apply_at(128, &mut chunk);
+//! Cipher::new(&key, &nonce).apply_at(128, &mut chunk);
+//! assert_eq!(&chunk, b"example");
+//! ```
 
 /// Bytes of a ChaCha20 key.
 pub const KEY_SIZE: usize = 32;
@@ -101,7 +106,12 @@ impl Cipher {
     /// than assigned. That is upstream's behaviour, and every caller builds a fresh cipher.
     pub fn apply_at(&mut self, pos: u64, data: &mut [u8]) {
         let mut offset = (pos % BLOCK_SIZE as u64) as usize;
-        self.state[12] = self.state[12].wrapping_add((pos / BLOCK_SIZE as u64) as u32);
+        let blocks = pos / BLOCK_SIZE as u64;
+        let (low, carry) = self.state[12].overflowing_add(blocks as u32);
+        self.state[12] = low;
+        self.state[13] = self.state[13]
+            .wrapping_add((blocks >> 32) as u32)
+            .wrapping_add(u32::from(carry));
 
         let mut position = 0;
         while position < data.len() {

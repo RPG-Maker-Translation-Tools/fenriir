@@ -1,16 +1,3 @@
-//! The DXA encode side, held to the strongest bar available: **byte-identical to DxLib**.
-//!
-//! `fixtures/dxa_lzss.bin` and `fixtures/dxa_huffman.bin` are not just decoder inputs - they are
-//! DxLib's own *encoder* output for two known buffers, so a port can be compared against them
-//! directly. `fixtures/dxa_v6.bin` and `fixtures/dxa_v8.bin` are whole archives DxLib built from a
-//! tree the harness chose to hit the awkward paths: an empty file, an incompressible one, an 80 KB
-//! one that triggers the split-Huffman layout, mixed-case names that change the v8 per-file key,
-//! and a `game.dat` carrying Wolf's anti-extraction notice.
-//!
-//! v5 has no encoder fixture: `DXArchive_VER5::EncodeArchive` crashes in a 64-bit Unicode build
-//! (see `tools/dxlib-vectors/dxa_vectors.cpp`), so nothing known-good exists to compare with.
-//! Its test is correspondingly weaker and says so.
-
 use fenriir::{
     dxa::{huffman, lzss},
     error::DxaError,
@@ -62,7 +49,7 @@ fn assert_same(what: &str, want: &[u8], got: &[u8]) {
     );
 }
 
-// ------------------------------------------------------------------ codecs
+
 
 #[test]
 fn lzss_encodes_exactly_as_dxlib_does() {
@@ -175,10 +162,6 @@ fn lzss_decode_rejects_corrupt_and_truncated_streams() {
 }
 
 #[test]
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 fn lzss_encode_large_buffer_exercises_unlink_and_3byte_distance() {
     let len = 3 * 1024 * 1024 + 64;
     let mut raw: Vec<u8> = (0..len)

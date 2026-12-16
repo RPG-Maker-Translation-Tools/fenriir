@@ -1,9 +1,20 @@
-//! `BasicData/*.dat` plus `BasicData/*.project` - the game's databases.
+//! Read a database's values and field names together.
 //!
-//! A database is **two files**, and neither is readable alone. The `.project` holds the schema -
-//! type names, field names, row names - and the `.dat` holds the values. Worse, a Pro `.project`
-//! is XOR-obfuscated with a key stored in its `.dat`, so the `.dat` has to be decoded first.
-//! [`Database::parse`] takes both, which is what makes that ordering impossible to get wrong.
+//! Decode the `.dat` first to get the key for its `.project`, then pass both cursors to
+//! [`Database::parse`]. After editing, use [`Database::dump_dat`] and
+//! [`Database::dump_project`] for the two halves.
+//!
+//! ```no_run
+//! use fenriir::rpg::{coder::{Decoded, FileType}, database::Database};
+//!
+//! let values = std::fs::read("DataBase.dat")?;
+//! let schema = std::fs::read("DataBase.project")?;
+//! let dat = Decoded::load(&values, FileType::DataBase, None)?;
+//! let project = Decoded::load(&schema, FileType::Project, dat.proj_key())?;
+//! let db = Database::parse(&mut dat.cursor(), &mut project.cursor(), dat.was_encrypted())?;
+//! println!("{} database types", db.types.len());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::{
     error::WolfError,
@@ -206,7 +217,9 @@ impl<'a> Type<'a> {
         let offset = cursor.offset() as u32;
         let field_type_list_size = cursor.u32()?;
         // Held to what `validate` allows, so that whatever reads also writes back from its JSON.
-        if field_type_list_size as usize > fields.len().max(MAX_DECLARED_FIELDS) {
+        if (field_type_list_size as usize) < fields.len()
+            || field_type_list_size as usize > fields.len().max(MAX_DECLARED_FIELDS)
+        {
             return Err(WolfError::Malformed {
                 what: DECLARED_TOO_MANY,
                 offset,
@@ -215,7 +228,7 @@ impl<'a> Type<'a> {
         for field in &mut fields {
             field.kind = cursor.u8()?;
         }
-        cursor.skip(field_type_list_size as usize - fields.len().min(field_type_list_size as usize))?;
+        cursor.skip(field_type_list_size as usize - fields.len())?;
 
         // Four independently-counted lists, each shorter than or equal to the field count.
         let count = cursor.u32()? as usize;
@@ -287,7 +300,9 @@ impl<'a> Type<'a> {
         )?;
         let limit = self.fields.len().max(MAX_DECLARED_FIELDS);
         WolfError::require(
-            self.fields_size as usize <= limit && self.field_type_list_size as usize <= limit,
+            self.fields_size as usize <= limit
+                && (self.field_type_list_size as usize) >= self.fields.len()
+                && self.field_type_list_size as usize <= limit,
             DECLARED_TOO_MANY,
         )?;
         WolfError::require(
@@ -410,8 +425,15 @@ impl<'a> Type<'a> {
             }
         }
 
-        // A row count below what the .project listed truncates the rows.
+        // A row count below what the .project listed truncates the rows; one above it has no names.
+        let offset = cursor.offset() as u32;
         let row_count = cursor.u32()? as usize;
+        if row_count > self.rows.len() {
+            return Err(WolfError::Malformed {
+                what: "database .dat row count exceeds .project row count",
+                offset,
+            });
+        }
         if self.rows.len() > row_count {
             self.trailing_row_names = self.rows.drain(row_count..).map(|row| row.name).collect();
         }

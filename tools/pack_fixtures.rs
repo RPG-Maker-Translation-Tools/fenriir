@@ -1,32 +1,9 @@
-//! Writes the archives this crate's *packer* produces, for DxLib to check.
-//!
-//! `tools/dxlib-vectors/` goes the other way: DxLib encodes, this crate decodes. That leaves
-//! one direction unverified - archives this crate encodes - and for DXA v5 it is the only
-//! verification available at all, because `DXArchive_VER5::EncodeArchive` crashes in a 64-bit
-//! Unicode build and so cannot produce a reference archive to compare against.
-//!
-//! So: this writes `fixtures/pack_v{5,6,8}.bin`, and `tools/dxlib-vectors/verify_pack.cpp`
-//! extracts each one with DxLib's own `DecodeArchive` and writes the manifest beside it.
-//! `tests/dxa_archive_encode.rs` then holds both ends - that the packer still produces those exact
-//! bytes, and that this crate reads back what DxLib says is in them.
-//!
-//! Run from the repo root:
-//!
-//! ```text
-//! cargo run --release --example pack_fixtures
-//! lua tools/dxlib-vectors/build.lua <UberWolf checkout>   # regenerates the manifests
-//! ```
-
 use fenriir::dxa::{
     builder::{Builder, Options},
     header::Generation,
 };
 
 /// The C++ harness's filler, so the two sides build recognisably similar trees.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 fn fill(len: usize, seed: u32) -> Vec<u8> {
     let mut s = seed;
     (0..len)

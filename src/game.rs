@@ -1,23 +1,18 @@
-//! Working with a Wolf game on disk.
+//! Explore a game directory with [`Game::open`].
 //!
-//! Everything else in this crate takes byte slices and returns values; this module is the one
-//! place that knows about the filesystem. It is deliberately thin and self-contained, so it can
-//! be lifted into a command-line tool without dragging the rest of the crate along.
-//!
-//! What it does not do is as important as what it does. UberWolf's equivalent changes the process
-//! working directory while extracting, keeps its decode state in globals, and shells out to
-//! itself to survive a wrong key. None of that happens here: output paths are passed explicitly,
-//! state belongs to values, and a wrong key is an ordinary `Err`.
+//! Use [`Game::archives`] to preview the archives and [`Game::extract_all`] to unpack them. To
+//! inspect scripts in memory, use [`DataFiles::load`] and [`DataFiles::decode_all`]. Pass `&[]`
+//! to try built-in keys.
 //!
 //! ```no_run
 //! use fenriir::game::Game;
 //!
-//! let game = Game::open(r"C:\games\some-wolf-game")?;
-//! for archive in game.archives() {
-//!     println!("{}", archive.display());
+//! let game = Game::open("MyGame")?;
+//! for path in game.archives() {
+//!     println!("{}", path.display());
 //! }
-//! game.extract_all(r"C:\out", &[])?;
-//! # Ok::<(), fenriir::game::GameError>(())
+//! game.extract_all("unpacked", &[])?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 use crate::{
@@ -322,19 +317,18 @@ impl Game {
             return Ok(archive.detach().attach(bytes));
         }
 
-        let key = match detected.key() {
-            Some(key) => key,
-            None => {
-                if pro_key.is_none() {
-                    let key = self.pro_archive_key().ok_or_else(|| {
-                        failed(DxaError::Undecryptable {
-                            what: "Wolf Pro archive, but no key carrier in the data folder",
-                        })
-                    })??;
-                    *pro_key = Some(key.key_buffer());
-                }
-                pro_key.as_deref().unwrap_or_default()
+        let key = if let Some(key) = detected.key() {
+            key
+        } else {
+            if pro_key.is_none() {
+                let key = self.pro_archive_key().ok_or_else(|| {
+                    failed(DxaError::Undecryptable {
+                        what: "Wolf Pro archive, but no key carrier in the data folder",
+                    })
+                })??;
+                *pro_key = Some(key.key_buffer());
             }
+            pro_key.as_deref().unwrap_or_default()
         };
         Archive::open_owned(bytes, key).map_err(failed)
     }
@@ -524,7 +518,6 @@ pub fn entry_name(path: &[u8], code_page: u32) -> String {
 /// paired `.project`, and Wolf's own tooling skips it too.
 // These match on the whole name, not just the extension: several kinds are told apart by their
 // full filename, and the name has already been lowercased.
-#[allow(clippy::case_sensitive_file_extension_comparisons)]
 #[must_use]
 pub fn classify(name: &str) -> Option<FileType> {
     let lower = name.to_ascii_lowercase();
@@ -541,7 +534,7 @@ pub fn classify(name: &str) -> Option<FileType> {
         Some(FileType::TileSetData)
     } else if base.ends_with("database.dat") {
         Some(FileType::DataBase)
-    } else if base.ends_with(".project") {
+    } else if base.ends_with("database.project") {
         Some(FileType::Project)
     } else {
         None
@@ -620,23 +613,29 @@ pub fn decode_file(files: &[(String, FileType, Vec<u8>)], index: usize) -> Resul
 
     let decoded = Decoded::load(bytes, *file_type, proj_key);
     if *file_type == FileType::TileSetData && decoded.as_ref().map_or(true, Decoded::is_pro) {
-        let (mut has_siblings, mut pro_game) = (false, false);
-        for (_, kind, raw) in files {
-            if !matches!(kind, FileType::Project | FileType::TileSetData)
-                && let Ok(sibling) = Decoded::load(raw, *kind, None)
-            {
-                has_siblings = true;
-                pro_game |= sibling.is_pro();
-                if pro_game {
-                    break;
-                }
-            }
-        }
-        if has_siblings && !pro_game {
+        let siblings = files.iter().filter_map(|(_, kind, raw)| {
+            (!matches!(kind, FileType::Project | FileType::TileSetData))
+                .then(|| Decoded::load(raw, *kind, None).ok())
+                .flatten()
+        });
+        if should_fallback_legacy_tileset(siblings) {
             return Decoded::load_legacy(bytes, *file_type);
         }
     }
     decoded
+}
+
+/// Whether a tileset that failed or looked Pro should fall back to legacy Wolf 2.x decoding:
+/// true when at least one non-project, non-tileset sibling decoded as non-Pro, and none as Pro.
+fn should_fallback_legacy_tileset<'a>(siblings: impl IntoIterator<Item = Decoded<'a>>) -> bool {
+    let mut has_siblings = false;
+    for sibling in siblings {
+        has_siblings = true;
+        if sibling.is_pro() {
+            return false;
+        }
+    }
+    has_siblings
 }
 
 /// Every data file of a game, decoded and ready to parse.
@@ -700,14 +699,11 @@ impl DataFiles {
             // entries win a name clash. A game whose archive sits in the root has no loose layout
             // to find here, and walking the root would double-count an extracted `Data/`.
             if game.data_folder() != game.root() {
-                let archived = files.len();
+                let archived_names: HashSet<String> =
+                    files.iter().map(|(have, ..)| have.to_ascii_lowercase()).collect();
                 let mut loose = Vec::new();
                 walk_data_files(game.data_folder(), "", &mut loose)?;
-                loose.retain(|(name, ..)| {
-                    !files[..archived]
-                        .iter()
-                        .any(|(have, ..)| have.eq_ignore_ascii_case(name))
-                });
+                loose.retain(|(name, ..)| !archived_names.contains(&name.to_ascii_lowercase()));
                 files.append(&mut loose);
             }
         }
@@ -755,14 +751,22 @@ impl DataFiles {
 
         // A tileset has no parser to tell a 2.x crypt header that happens to carry the Pro marker
         // from a real Pro one, so it follows the rest of the game: one generation per game.
-        let (mut has_siblings, mut pro_game) = (false, false);
-        for ((_, file_type, _), result) in self.files.iter().zip(&results) {
-            if let (false, Some(Ok(decoded))) = (matches!(file_type, FileType::Project | FileType::TileSetData), result)
-            {
-                has_siblings = true;
-                pro_game |= decoded.is_pro();
+        let fallback_legacy_tileset = {
+            let mut has_siblings = false;
+            let mut pro_game = false;
+            for ((_, file_type, _), result) in self.files.iter().zip(&results) {
+                if let (false, Some(Ok(decoded))) =
+                    (matches!(file_type, FileType::Project | FileType::TileSetData), result)
+                {
+                    has_siblings = true;
+                    if decoded.is_pro() {
+                        pro_game = true;
+                        break;
+                    }
+                }
             }
-        }
+            has_siblings && !pro_game
+        };
 
         let mut out = Vec::with_capacity(self.files.len());
         for ((name, file_type, bytes), result) in self.files.iter().zip(results) {
@@ -771,8 +775,7 @@ impl DataFiles {
                 Decoded::load(bytes, *file_type, key)
             });
             if *file_type == FileType::TileSetData
-                && has_siblings
-                && !pro_game
+                && fallback_legacy_tileset
                 && decoded.as_ref().map_or(true, Decoded::is_pro)
             {
                 decoded = Decoded::load_legacy(bytes, *file_type);

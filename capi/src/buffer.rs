@@ -1,10 +1,14 @@
 //! Bytes crossing the boundary: library-owned buffers, caller input, and failure reporting.
+//!
+//! ```c
+//! FenriirBuffer raw = fenriir_archive_read(archive, index, &error);
+//! if (raw.data) fwrite(raw.data, 1, raw.len, output);
+//! fenriir_buffer_free(raw);
+//! ```
 
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-use crate::error::{FenriirError, describe, remember};
+use crate::error::FenriirError;
+#[cfg(feature = "std")]
+use crate::error::{describe, remember};
 use alloc::{boxed::Box, vec::Vec};
 use core::{fmt::Display, ptr, slice};
 
@@ -59,6 +63,7 @@ fn write_error(out: *mut FenriirError, error: FenriirError) {
 
 /// Report a failure that has no Rust error behind it, and hand back the value the caller gets.
 pub(crate) fn fail<T>(out: *mut FenriirError, error: FenriirError, value: T) -> T {
+    #[cfg(feature = "std")]
     remember(alloc::string::String::from(error.name().to_str().unwrap_or("error")));
     write_error(out, error);
     value
@@ -66,7 +71,10 @@ pub(crate) fn fail<T>(out: *mut FenriirError, error: FenriirError, value: T) -> 
 
 /// Report a failure caused by `source`, keeping its text for `fenriir_last_error_message`.
 pub(crate) fn fail_with<T>(out: *mut FenriirError, error: FenriirError, source: &impl Display, value: T) -> T {
+    #[cfg(feature = "std")]
     remember(describe(source));
+    #[cfg(not(feature = "std"))]
+    let _ = source;
     write_error(out, error);
     value
 }

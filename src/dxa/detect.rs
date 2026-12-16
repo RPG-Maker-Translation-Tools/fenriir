@@ -1,18 +1,15 @@
-//! Working out which key an archive needs.
+//! Identify an archive's key and open it with [`open`]. Pass extra candidate keys
+//! in the second argument. Use [`detect`] for the key alone or [`open_owned`] to
+//! give the archive ownership of the input.
 //!
-//! Wolf games mostly ship with one of a handful of keys baked into the editor, and the archive
-//! header usually says which: [`Head::crypt_version`](super::header::Head::crypt_version) matches
-//! a row of [`KNOWN_KEYS`] exactly. Wolf 2.x archives carry no version at all, so those are found
-//! by trying each key and seeing which one produces a header that parses.
+//! ```no_run
+//! use fenriir::dxa::detect;
 //!
-//! UberWolf does that trial by spawning a subprocess per candidate and reading its exit code,
-//! because a wrong key makes DxLib walk off the end of a buffer and crash. Decoding is
-//! bounds-checked here, so a wrong key is just an `Err` and the whole thing is an ordinary loop.
-//!
-//! Wolf Pro is the exception: its archives (crypt version >= 1000, or 0xC8) use a key derived
-//! per game from a carrier file in the data folder, so there is nothing to guess. Detection
-//! reports [`Detected::NeedsProKey`] and leaves recovering it to
-//! [`dxarckey`](crate::crypt::dxarckey).
+//! let data = std::fs::read("Data.wolf")?;
+//! let (archive, detected) = detect::open_owned(data, &[b"my-key"])?;
+//! println!("{} files, keyed: {}", archive.entries().len(), detected.key().is_some());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::{
     dxa::{Archive, header::Head},
@@ -260,14 +257,11 @@ pub(crate) fn trial<'a, 'k>(
 /// `extra` is an [`DxaError::Undecryptable`] here; derive its key first.
 pub fn open<'a, 'k>(data: &'a [u8], extra: &'k [&'k [u8]]) -> Result<(Archive<'a>, Detected<'k>), DxaError> {
     let (detected, archive) = trial(data, extra)?;
-    let archive = match archive {
-        Some(archive) => archive,
-        None => {
-            let key = detected.key().ok_or(DxaError::Undecryptable {
-                what: "Wolf Pro archive: derive its key with crypt::dxarckey first",
-            })?;
-            Archive::open(data, key)?
-        }
+    let archive = if let Some(archive) = archive { archive } else {
+        let key = detected.key().ok_or(DxaError::Undecryptable {
+            what: "Wolf Pro archive: derive its key with crypt::dxarckey first",
+        })?;
+        Archive::open(data, key)?
     };
 
     Ok((archive, detected))
