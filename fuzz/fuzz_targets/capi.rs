@@ -5,6 +5,8 @@ use fenriir_capi::*;
 use std::hint::black_box;
 
 const KEYS: [&[u8]; 3] = [b"fenriir-v5-test-key", b"fenriir-v6-test-key", b"fenriir-v8-test-key"];
+// Every crypt version the format has: none, ChaCha20, and each of Wolf's own layers.
+const CRYPT_VERSIONS: [u16; 9] = [0, 0x64, 0xC8, 0x12C, 0x14B, 0x15E, 1000, 1010, 1020];
 
 fn main() {
     afl::fuzz!(|data: &[u8]| run(data));
@@ -198,8 +200,6 @@ unsafe fn archive(data: &[u8]) {
                     options.always_huffman = option_byte & 4 != 0;
                     fenriir_builder_set_options(builder, &raw const options);
                 }
-                // Every crypt version the format has: none, ChaCha20, and each of Wolf's own layers.
-                const CRYPT_VERSIONS: [u16; 9] = [0, 0x64, 0xC8, 0x12C, 0x14B, 0x15E, 1000, 1010, 1020];
                 fenriir_builder_set_crypt_version(builder, CRYPT_VERSIONS[usize::from(option_byte >> 4) % 9]);
                 // Entry names are bytes; the first half of the input names the new file, the rest fills it.
                 let (path, content) = data.split_at(data.len().min(64) / 2);

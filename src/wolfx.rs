@@ -25,8 +25,8 @@
 use crate::{
     error::{WolfError, WolfxError},
     rpg::{
-        command::Command,
         coder::{Decoded, FileType},
+        command::Command,
         common_events::CommonEvents,
         map::Map,
     },
