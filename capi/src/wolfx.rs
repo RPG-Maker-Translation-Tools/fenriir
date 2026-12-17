@@ -1,5 +1,4 @@
-//! `.wolfx` files: cracking their keys out of a game's own event scripts, and the primitives that
-//! needs.
+//! `.wolfx` files: cracking their keys out of a game's own event scripts.
 //!
 //! ```c
 //! FenriirDictionary* dict = fenriir_datafiles_wolfx_dictionary(files, &error);
@@ -7,8 +6,8 @@
 //! ```
 
 use crate::{
-    buffer::{FenriirBuffer, fail, fail_with, input, lend, optional_input, succeed},
-    data::{FenriirDecoded, finish},
+    buffer::{FenriirBuffer, buffer_result, fail, fail_with, input, lend, optional_input, succeed},
+    data::FenriirDecoded,
     error::FenriirError,
 };
 use alloc::{
@@ -19,22 +18,10 @@ use alloc::{
 use core::ptr;
 use fenriir_core::{
     error::WolfxError,
-    rpg::{bytes::Bytes, coder::FileType as CoderFileType, common_events::CommonEvents, map::Map},
-    wolfx::{self, Cracked, DECRYPT_BLOB_SIZE, Dictionary, STATIC_BLOB_SIZE},
+    rpg::bytes::Bytes,
+    wolfx::{self, Cracked, Dictionary},
 };
 use serde::Serialize;
-
-/// The size, in bytes, of the static blob `fenriir_wolfx_static_blob` writes.
-pub const FENRIIR_WOLFX_STATIC_BLOB_SIZE: usize = 64;
-
-/// The size, in bytes, of the decrypt blob `fenriir_wolfx_decrypt_blob` writes.
-pub const FENRIIR_WOLFX_DECRYPT_BLOB_SIZE: usize = 256;
-
-// The C constants are spelled as literals for cbindgen, which can't see into the core crate.
-const _: () = {
-    assert!(FENRIIR_WOLFX_STATIC_BLOB_SIZE == STATIC_BLOB_SIZE);
-    assert!(FENRIIR_WOLFX_DECRYPT_BLOB_SIZE == DECRYPT_BLOB_SIZE);
-};
 
 /// Every key and variable value a game ever assigns - what cracking a `.wolfx` file searches.
 pub struct FenriirDictionary {
@@ -54,12 +41,6 @@ pub extern "C" fn fenriir_dictionary_new() -> *mut FenriirDictionary {
 }
 
 /// Free a dictionary. Null is accepted and ignored.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_dictionary_free(dictionary: *mut FenriirDictionary) {
     if !dictionary.is_null() {
@@ -70,12 +51,6 @@ pub unsafe extern "C" fn fenriir_dictionary_free(dictionary: *mut FenriirDiction
 }
 
 /// Record a `.wolfx` key a `SetWolfxKey` command sets. The empty key is always present.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_dictionary_add_key(
     dictionary: *mut FenriirDictionary,
@@ -97,12 +72,6 @@ pub unsafe extern "C" fn fenriir_dictionary_add_key(
 }
 
 /// Record a value assigned to string variable `index`.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_dictionary_add_string(
     dictionary: *mut FenriirDictionary,
@@ -130,12 +99,6 @@ pub unsafe extern "C" fn fenriir_dictionary_add_string(
 }
 
 /// Record a value assigned to numeric variable `index`.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_dictionary_add_int(
     dictionary: *mut FenriirDictionary,
@@ -165,12 +128,6 @@ pub struct FenriirDictionaryCounts {
 }
 
 /// Fill `out` with a dictionary's sizes. Returns false for a null argument.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_dictionary_counts(
     dictionary: *const FenriirDictionary,
@@ -208,12 +165,6 @@ struct DictionaryJson<'a> {
 /// A dictionary as JSON: `keys`, `string_values` (variable index to values) and `int_values`.
 ///
 /// Text is serialised as a string when it is valid UTF-8 and as a list of byte values when not.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_dictionary_to_json(
     dictionary: *const FenriirDictionary,
@@ -244,20 +195,16 @@ pub unsafe extern "C" fn fenriir_dictionary_to_json(
             .collect(),
     };
 
-    finish(error, crate::data::to_json(&json))
+    buffer_result(error, crate::data::to_json(&json))
 }
 
 /// Build a dictionary out of a game's own event scripts: every map page and common event among
 /// `files` is walked, and every value assigned to a variable and every `.wolfx` key set is
-/// recorded. Files of other types are skipped. `files` is an array of `count` decoded files.
+/// recorded.
+///
+/// Files of other types are skipped. `files` is an array of `count` decoded files.
 ///
 /// Returns null on failure.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_wolfx_harvest(
     files: *const *const FenriirDecoded,
@@ -275,29 +222,14 @@ pub unsafe extern "C" fn fenriir_wolfx_harvest(
             return fail(error, FenriirError::NullArgument, ptr::null_mut());
         };
 
-        match decoded.file_type() {
-            CoderFileType::Map => match Map::parse(&mut decoded.cursor()) {
-                Ok(map) => dictionary.harvest(
-                    map.events
-                        .iter()
-                        .flat_map(|event| &event.pages)
-                        .flat_map(|page| &page.commands),
-                ),
-                Err(err) => return fail_with(error, FenriirError::from(&err), &err, ptr::null_mut()),
-            },
-            CoderFileType::CommonEvent => match CommonEvents::parse(&mut decoded.cursor()) {
-                Ok(events) => dictionary.harvest(events.events.iter().flat_map(|event| &event.commands)),
-                Err(err) => return fail_with(error, FenriirError::from(&err), &err, ptr::null_mut()),
-            },
-            _ => {}
+        if let Err(err) = dictionary.harvest_decoded(decoded.inner()) {
+            return fail_with(error, FenriirError::from(&err), &err, ptr::null_mut());
         }
     }
 
     succeed(error);
     FenriirDictionary::from_inner(dictionary)
 }
-
-
 
 /// A decrypted `.wolfx` file and the parameters that opened it. Free it with
 /// [`fenriir_cracked_free`].
@@ -316,12 +248,6 @@ fn cracked(out: *mut FenriirError, result: Result<Cracked, WolfxError>) -> *mut 
 }
 
 /// Free a cracked file. Null is accepted and ignored.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_cracked_free(cracked: *mut FenriirCracked) {
     if !cracked.is_null() {
@@ -334,12 +260,6 @@ pub unsafe extern "C" fn fenriir_cracked_free(cracked: *mut FenriirCracked) {
 /// Decrypt a `.wolfx` file with known parameters: its key, the magic string and the magic number.
 ///
 /// Returns null on failure.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_wolfx_decrypt(
     enc: *const u8,
@@ -367,12 +287,6 @@ pub unsafe extern "C" fn fenriir_wolfx_decrypt(
 /// result for another file of the same game may be passed as `hint` (or null), which is tried first.
 ///
 /// Returns null on failure, with [`FenriirError::WolfxNoKey`] when nothing in the dictionary works.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_wolfx_crack(
     enc: *const u8,
@@ -394,12 +308,6 @@ pub unsafe extern "C" fn fenriir_wolfx_crack(
 }
 
 /// The decrypted payload, borrowed from the handle. Null for a null handle.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_cracked_payload(cracked: *const FenriirCracked, out_len: *mut usize) -> *const u8 {
     // SAFETY: as `fenriir_wolfx_crack`.
@@ -407,12 +315,6 @@ pub unsafe extern "C" fn fenriir_cracked_payload(cracked: *const FenriirCracked,
 }
 
 /// Where the payload starts within the decrypted data. Zero for a null handle.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_cracked_data_offset(cracked: *const FenriirCracked) -> usize {
     // SAFETY: as `fenriir_wolfx_crack`.
@@ -420,12 +322,6 @@ pub unsafe extern "C" fn fenriir_cracked_data_offset(cracked: *const FenriirCrac
 }
 
 /// The key that opened the file, borrowed from the handle. Null for a null handle.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_cracked_key(cracked: *const FenriirCracked, out_len: *mut usize) -> *const u8 {
     // SAFETY: as `fenriir_wolfx_crack`.
@@ -433,12 +329,6 @@ pub unsafe extern "C" fn fenriir_cracked_key(cracked: *const FenriirCracked, out
 }
 
 /// The magic string that opened the file, borrowed from the handle. Null for a null handle.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_cracked_magic_str(cracked: *const FenriirCracked, out_len: *mut usize) -> *const u8 {
     // SAFETY: as `fenriir_wolfx_crack`.
@@ -446,135 +336,8 @@ pub unsafe extern "C" fn fenriir_cracked_magic_str(cracked: *const FenriirCracke
 }
 
 /// The magic number that opened the file. Zero for a null handle.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_cracked_magic_int(cracked: *const FenriirCracked) -> u32 {
     // SAFETY: as `fenriir_wolfx_crack`.
     unsafe { cracked.as_ref() }.map_or(0, |cracked| cracked.inner.magic_int)
-}
-
-
-
-/// The 32-bit FNV-1 hash `.wolfx` files use. `data` may be null only when `len` is zero.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fenriir_wolfx_fnv1(data: *const u8, len: usize) -> u32 {
-    if data.is_null() {
-        return if len == 0 { wolfx::fnv1(&[]) } else { 0 };
-    }
-    // SAFETY: the caller promises `data` is valid for `len` bytes.
-    wolfx::fnv1(unsafe { core::slice::from_raw_parts(data, len) })
-}
-
-/// Derive the 64-byte static blob from a key and write it to `out`, which must be writable for
-/// `FENRIIR_WOLFX_STATIC_BLOB_SIZE` bytes.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fenriir_wolfx_static_blob(
-    key: *const u8,
-    len: usize,
-    out: *mut u8,
-    error: *mut FenriirError,
-) -> bool {
-    let Some(key) = (unsafe { optional_input(key, len, error) }) else {
-        return false;
-    };
-    if out.is_null() {
-        return fail(error, FenriirError::NullArgument, false);
-    }
-
-    // SAFETY: checked non-null; the caller promises it is writable for 64 bytes. `[u8; N]` has
-    // alignment 1, so the cast cannot misalign it.
-    unsafe { out.cast::<[u8; STATIC_BLOB_SIZE]>().write(wolfx::static_blob(key)) };
-    succeed(error);
-    true
-}
-
-/// Derive the 256-byte decrypt blob from a seed and a static blob and write it to `out`.
-///
-/// `static_blob` must be readable for `FENRIIR_WOLFX_STATIC_BLOB_SIZE` bytes and `out` writable for
-/// `FENRIIR_WOLFX_DECRYPT_BLOB_SIZE`.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fenriir_wolfx_decrypt_blob(
-    seed: u32,
-    static_blob: *const u8,
-    out: *mut u8,
-    error: *mut FenriirError,
-) -> bool {
-    // SAFETY: the caller promises valid pointers or null, which `as_ref` handles; `[u8; N]` has
-    // alignment 1, so the cast cannot misalign it.
-    let Some(static_blob) = (unsafe { static_blob.cast::<[u8; STATIC_BLOB_SIZE]>().as_ref() }) else {
-        return fail(error, FenriirError::NullArgument, false);
-    };
-    if out.is_null() {
-        return fail(error, FenriirError::NullArgument, false);
-    }
-
-    // SAFETY: checked non-null; the caller promises it is writable for 256 bytes.
-    unsafe {
-        out.cast::<[u8; DECRYPT_BLOB_SIZE]>()
-            .write(wolfx::decrypt_blob(seed, static_blob));
-    };
-    succeed(error);
-    true
-}
-
-/// Where a `.wolfx` file's data starts, as a function of its static blob, which must be readable
-/// for `FENRIIR_WOLFX_STATIC_BLOB_SIZE` bytes.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fenriir_wolfx_data_offset(static_blob: *const u8) -> usize {
-    // SAFETY: as `fenriir_wolfx_decrypt_blob`.
-    unsafe { static_blob.cast::<[u8; STATIC_BLOB_SIZE]>().as_ref() }.map_or(0, wolfx::data_offset)
-}
-
-/// Whether a payload matches its five-byte checksum, which `checksum` must be readable for.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn fenriir_wolfx_validate_checksum(payload: *const u8, len: usize, checksum: *const u8) -> bool {
-    // SAFETY: as `fenriir_wolfx_decrypt_blob`.
-    let Some(checksum) = (unsafe { checksum.cast::<[u8; 5]>().as_ref() }) else {
-        return false;
-    };
-    let payload = if payload.is_null() {
-        if len != 0 {
-            return false;
-        }
-        &[]
-    } else {
-        // SAFETY: the caller promises `payload` is valid for `len` bytes.
-        unsafe { core::slice::from_raw_parts(payload, len) }
-    };
-    wolfx::validate_checksum(payload, checksum)
 }

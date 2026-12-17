@@ -161,9 +161,10 @@ pub mod v3_3 {
 
     /// Undo the MT19937 layer and derive the AES seeds from what it reveals.
     ///
-    /// Returns `None` if `data` is too short to hold the header this reads.
+    /// Returns `None` if `data` is too short to hold the header this reads, or a seed index is not
+    /// below `0xA`.
     pub fn init(data: &mut [u8], seed_indices: SeedIndices) -> Option<Crypt> {
-        if data.len() < AES_DATA_OFFSET + 1 {
+        if data.len() < AES_DATA_OFFSET + 1 || seed_indices.iter().any(|&index| index >= 0xA) {
             return None;
         }
 
@@ -194,9 +195,9 @@ pub mod v3_3 {
     /// material is read straight off the plaintext header, which is where [`init`] would have
     /// found it after its MT pass.
     ///
-    /// Returns `None` if `data` is too short.
+    /// Returns `None` as [`init`] does.
     pub fn encrypt(data: &mut [u8], rd: &mut RngData, seed_indices: SeedIndices) -> Option<Crypt> {
-        if data.len() < AES_DATA_OFFSET + 1 {
+        if data.len() < AES_DATA_OFFSET + 1 || seed_indices.iter().any(|&index| index >= 0xA) {
             return None;
         }
 

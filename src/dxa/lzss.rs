@@ -16,7 +16,7 @@
 //! ```
 
 use crate::error::DxaError;
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 
 /// Shortest run the encoder will emit as a reference, subtracted from stored lengths.
 const MIN_COMPRESS: usize = 4;
@@ -220,8 +220,7 @@ struct Node {
 /// The match finder: DxLib's two-level hash of the next two bytes, then the third.
 struct Finder {
     nodes: Vec<Node>,
-    /// The first node of each chain, plus one, so that zero is "empty". These two tables are up to
-    /// 67 MB, and being all-zero lets the allocator hand them over without writing to them.
+    /// The first node of each chain, plus one, so that zero is "empty". Up to 67 MB.
     heads: Vec<u32>,
     /// Which sublist a two-byte code owns, plus one; zero if it has none.
     sublist_id: Vec<u32>,
@@ -232,7 +231,21 @@ struct Finder {
 }
 
 impl Finder {
-    fn new(src_size: usize) -> Self {
+    const fn empty() -> Self {
+        Self {
+            nodes: Vec::new(),
+            heads: Vec::new(),
+            sublist_id: Vec::new(),
+            sublist_num: 0,
+            sublist_max: 0,
+            add_at: 0,
+            mask: 0,
+        }
+    }
+
+    /// Ready the tables for an input of `src_size` bytes. They keep their allocations between inputs, so a
+    /// run of small files pays for clearing them, not for mapping fresh pages each time.
+    fn reset(&mut self, src_size: usize) {
         let sublist_max = if src_size < 100 * 1024 {
             1
         } else if src_size < 3 * 1024 * 1024 {
@@ -248,22 +261,23 @@ impl Finder {
             }
         }
 
-        Self {
-            nodes: vec![
-                Node {
-                    next: -1,
-                    prev: -1,
-                    address: UNUSED,
-                };
-                max_list_num
-            ],
-            heads: vec![0; PRIMARY_HEADS + 256 * sublist_max],
-            sublist_id: vec![0; PRIMARY_HEADS],
-            sublist_num: 0,
-            sublist_max,
-            add_at: 0,
-            mask: max_list_num - 1,
-        }
+        self.nodes.clear();
+        self.nodes.resize(
+            max_list_num,
+            Node {
+                next: -1,
+                prev: -1,
+                address: UNUSED,
+            },
+        );
+        self.heads.clear();
+        self.heads.resize(PRIMARY_HEADS + 256 * sublist_max, 0);
+        self.sublist_id.clear();
+        self.sublist_id.resize(PRIMARY_HEADS, 0);
+        self.sublist_num = 0;
+        self.sublist_max = sublist_max;
+        self.add_at = 0;
+        self.mask = max_list_num - 1;
     }
 
     /// Which chain the three bytes at `at` belong to.
@@ -347,147 +361,166 @@ fn run_length(src: &[u8], a: usize, b: usize) -> usize {
 /// `max_press` lifts the cap on how many candidates the match search walks - DxLib's `MaxPress`.
 /// Wolf's own packer leaves it off, so that is the setting `fixtures/dxa_lzss.bin` pins.
 #[must_use]
-#[allow(clippy::too_many_lines)]
 pub fn encode(src: &[u8], max_press: bool) -> Vec<u8> {
-    let search_limit = if max_press { u32::MAX } else { MAX_SEARCH_LIST_NUM };
-    let src_size = src.len();
+    Encoder::new().encode(src, max_press)
+}
 
-    // The escape byte is the least frequent input byte, ties going to the highest value: the
-    // comparison skips only on a strictly greater count, so an equal one still replaces.
-    let keycode = {
-        let mut table = [0u32; 256];
-        for &byte in src {
-            table[byte as usize] += 1;
+/// [`encode`] with the match finder's tables kept between inputs, for a writer that packs many files.
+pub(crate) struct Encoder {
+    finder: Finder,
+}
+
+impl Encoder {
+    pub(crate) const fn new() -> Self {
+        Self {
+            finder: Finder::empty(),
         }
-        let mut min = table[0];
-        let mut code = 0u8;
-        for (i, &count) in table.iter().enumerate().skip(1) {
-            if min < count {
+    }
+
+    /// As [`encode`].
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn encode(&mut self, src: &[u8], max_press: bool) -> Vec<u8> {
+        let search_limit = if max_press { u32::MAX } else { MAX_SEARCH_LIST_NUM };
+        let src_size = src.len();
+
+        // The escape byte is the least frequent input byte, ties going to the highest value: the
+        // comparison skips only on a strictly greater count, so an equal one still replaces.
+        let keycode = {
+            let mut table = [0u32; 256];
+            for &byte in src {
+                table[byte as usize] += 1;
+            }
+            let mut min = table[0];
+            let mut code = 0u8;
+            for (i, &count) in table.iter().enumerate().skip(1) {
+                if min < count {
+                    continue;
+                }
+                min = count;
+                code = i as u8;
+            }
+            code
+        };
+
+        let mut out = Vec::with_capacity(src_size + src_size / 8 + HEADER_SIZE + 64);
+        out.extend_from_slice(&(src_size as u32).to_le_bytes());
+        // Patched with the total stream length once the body is known.
+        out.extend_from_slice(&[0; 4]);
+        out.push(keycode);
+
+        let finder = &mut self.finder;
+        finder.reset(src_size);
+        let mut at = 0usize;
+
+        while at < src_size {
+            // Too little left to be worth a reference: emit a literal and move on, without even
+            // registering the position.
+            if at + MIN_COMPRESS >= src_size {
+                if src[at] == keycode {
+                    out.push(keycode);
+                }
+                out.push(src[at]);
+                at += 1;
                 continue;
             }
-            min = count;
-            code = i as u8;
-        }
-        code
-    };
 
-    let mut out = Vec::with_capacity(src_size + src_size / 8 + HEADER_SIZE + 64);
-    out.extend_from_slice(&(src_size as u32).to_le_bytes());
-    // Patched with the total stream length once the body is known.
-    out.extend_from_slice(&[0; 4]);
-    out.push(keycode);
+            let head_id = finder.bucket(src, at);
 
-    let mut finder = Finder::new(src_size);
-    let mut at = 0usize;
+            // Pick the candidate that saves the most bytes, not the longest one: a long match that
+            // needs a three-byte distance can lose to a shorter, nearer one.
+            let mut best: Option<(usize, usize, usize, usize)> = None;
+            let mut best_bonus = -1i32;
 
-    while at < src_size {
-        // Too little left to be worth a reference: emit a literal and move on, without even
-        // registering the position.
-        if at + MIN_COMPRESS >= src_size {
-            if src[at] == keycode {
-                out.push(keycode);
-            }
-            out.push(src[at]);
-            at += 1;
-            continue;
-        }
+            let mut walked = 0u32;
+            let mut cursor = finder.head(head_id);
+            while walked < search_limit && cursor >= 0 {
+                let node = cursor as usize;
+                let next = finder.nodes[node].next;
 
-        let head_id = finder.bucket(src, at);
+                let distance = at - finder.nodes[node].address as usize;
+                if distance >= MAX_POSITION {
+                    // Out of range for good, so drop it from the chain - but keep walking from the
+                    // link it still holds, exactly as the C++ does.
+                    finder.unlink(node);
+                    finder.nodes[node].address = UNUSED;
+                    cursor = next;
+                    walked += 1;
+                    continue;
+                }
 
-        // Pick the candidate that saves the most bytes, not the longest one: a long match that
-        // needs a three-byte distance can lose to a shorter, nearer one.
-        let mut best: Option<(usize, usize, usize, usize)> = None;
-        let mut best_bonus = -1i32;
+                let run = run_length(src, at, at - distance);
+                if run >= MIN_COMPRESS {
+                    let run_size = usize::from(run - MIN_COMPRESS >= 0x20);
+                    let addr_size = if distance < 0x100 {
+                        0
+                    } else if distance < 0x10000 {
+                        1
+                    } else {
+                        2
+                    };
+                    let bonus = run as i32 - (3 + run_size as i32 + addr_size as i32);
 
-        let mut walked = 0u32;
-        let mut cursor = finder.head(head_id);
-        while walked < search_limit && cursor >= 0 {
-            let node = cursor as usize;
-            let next = finder.nodes[node].next;
+                    if bonus > best_bonus {
+                        best_bonus = bonus;
+                        best = Some((run, distance, addr_size, run_size));
+                    }
+                }
 
-            let distance = at - finder.nodes[node].address as usize;
-            if distance >= MAX_POSITION {
-                // Out of range for good, so drop it from the chain - but keep walking from the
-                // link it still holds, exactly as the C++ does.
-                finder.unlink(node);
-                finder.nodes[node].address = UNUSED;
                 cursor = next;
                 walked += 1;
-                continue;
             }
 
-            let run = run_length(src, at, at - distance);
-            if run >= MIN_COMPRESS {
-                let run_size = usize::from(run - MIN_COMPRESS >= 0x20);
-                let addr_size = if distance < 0x100 {
-                    0
-                } else if distance < 0x10000 {
-                    1
-                } else {
-                    2
-                };
-                let bonus = run as i32 - (3 + run_size as i32 + addr_size as i32);
+            finder.insert(head_id, at);
 
-                if bonus > best_bonus {
-                    best_bonus = bonus;
-                    best = Some((run, distance, addr_size, run_size));
+            let Some((run, distance, addr_size, run_size)) = best else {
+                if src[at] == keycode {
+                    out.push(keycode);
+                }
+                out.push(src[at]);
+                at += 1;
+                continue;
+            };
+
+            out.push(keycode);
+
+            let stored_run = run - MIN_COMPRESS;
+            let mut control = (((stored_run & 0x1F) << 3) | (run_size << 2) | addr_size) as u8;
+            // A control byte equal to the escape byte would read back as a doubled literal, so
+            // anything from there up is biased by one - which the decoder undoes.
+            if control >= keycode {
+                control += 1;
+            }
+            out.push(control);
+
+            if run_size == 1 {
+                out.push(((stored_run >> 5) & 0xFF) as u8);
+            }
+
+            // Zero means "one byte back", so the stored distance is one less.
+            let stored = distance - 1;
+            out.push(stored as u8);
+            if addr_size > 0 {
+                out.push((stored >> 8) as u8);
+                if addr_size == 2 {
+                    out.push((stored >> 16) as u8);
                 }
             }
 
-            cursor = next;
-            walked += 1;
-        }
-
-        finder.insert(head_id, at);
-
-        let Some((run, distance, addr_size, run_size)) = best else {
-            if src[at] == keycode {
-                out.push(keycode);
+            // Register the positions the match skipped over, so later matches can still find them.
+            if at + run < src_size {
+                let mut j = 1;
+                while j < run && at + j + 2 < src_size {
+                    let head = finder.bucket(src, at + j);
+                    finder.insert(head, at + j);
+                    j += 1;
+                }
             }
-            out.push(src[at]);
-            at += 1;
-            continue;
-        };
 
-        out.push(keycode);
-
-        let stored_run = run - MIN_COMPRESS;
-        let mut control = (((stored_run & 0x1F) << 3) | (run_size << 2) | addr_size) as u8;
-        // A control byte equal to the escape byte would read back as a doubled literal, so
-        // anything from there up is biased by one - which the decoder undoes.
-        if control >= keycode {
-            control += 1;
-        }
-        out.push(control);
-
-        if run_size == 1 {
-            out.push(((stored_run >> 5) & 0xFF) as u8);
+            at += run;
         }
 
-        // Zero means "one byte back", so the stored distance is one less.
-        let stored = distance - 1;
-        out.push(stored as u8);
-        if addr_size > 0 {
-            out.push((stored >> 8) as u8);
-            if addr_size == 2 {
-                out.push((stored >> 16) as u8);
-            }
-        }
-
-        // Register the positions the match skipped over, so later matches can still find them.
-        if at + run < src_size {
-            let mut j = 1;
-            while j < run && at + j + 2 < src_size {
-                let head = finder.bucket(src, at + j);
-                finder.insert(head, at + j);
-                j += 1;
-            }
-        }
-
-        at += run;
+        let total = out.len() as u32;
+        out[4..8].copy_from_slice(&total.to_le_bytes());
+        out
     }
-
-    let total = out.len() as u32;
-    out[4..8].copy_from_slice(&total.to_le_bytes());
-    out
 }

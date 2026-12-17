@@ -50,15 +50,11 @@ Keep the `fenriir_decoded_load` handle to restore the original encoding with `fe
 
 Use `fenriir_pro_dxarc_key` with a [Pro carrier](examples/pro.c). [WolfX assets](examples/wolfx.c) use a dictionary built from game data.
 
-### Work with individual blocks
-
-The [primitives example](examples/primitives.c) applies LZSS before Huffman coding and reverses the order when decoding. For a complete archive entry, use the archive reader instead.
-
 ### Runtime callbacks
 
 Build with `cargo build --release --no-default-features -p fenriir-capi`.
 
-Call `fenriir_set_allocator(host_alloc, host_free)` before any other library call to use a custom allocator in either build. It returns `true` once and `false` for a missing callback or repeated registration. With `std`, the system allocator is the default. Without `std`, register before any allocating operation. Serialize registration and finish it before any thread uses the Rust global allocator. No allocations may be outstanding. Both callbacks must remain valid for the life of the process, work on every calling thread and never unwind or reenter the library.
+Call `fenriir_set_allocator(host_alloc, host_free)` before any other library call to use a custom allocator in either build. It returns `true` once, and `false` for a missing callback or a repeated registration. It does not detect earlier allocations: register before any other call, since a block the library allocated earlier would be freed with `host_free`. With `std`, the system allocator is the default. Without `std`, register before any allocating operation. Serialize registration and finish it before any thread uses the Rust global allocator. No allocations may be outstanding. Both callbacks must remain valid for the life of the process, work on every calling thread and never unwind or reenter the library.
 
 - `uint8_t *host_alloc(size_t size, size_t align)` (`FenriirAllocFn`) returns at least `size` writable bytes aligned to `align` (a power of two), or `NULL` on failure. Live allocations must not overlap. Allocation failure can terminate the program.
 - `void host_free(uint8_t *ptr, size_t size, size_t align)` (`FenriirFreeFn`) receives the original pointer, size and alignment and returns nothing. An arena may defer reclamation until all allocations are released.
@@ -68,6 +64,10 @@ See [`to_json.c`](examples/to_json.c) with `FENRIIR_NO_STD` defined.
 With `std`, `fenriir_set_panic_handler` does nothing. Without `std`, pass a `void host_panic(void)` callback (`FenriirPanicFn`) or `NULL` to restore the default. Synchronize handler changes with all library calls and other handler changes. Handlers must remain valid for the life of the process and never return, unwind or reenter the library. The default calls `abort()` on hosted targets and spins on bare metal (`target_os = "none"`).
 
 The API is documented on its declarations in the `fenriir/fenriir.h` header.
+
+### Safety contract
+
+Every function shares one contract, so it is not repeated on each. Every pointer argument must be valid for the access its type and any paired length imply (a null pointer is accepted only where a function says so). A handle must come from its matching constructor and not yet have been freed. `error`, when non-null, must point to a writable `FenriirError`. A function that returns a borrowed pointer (names, payloads, keys) keeps it valid only while its handle lives.
 
 ## License
 

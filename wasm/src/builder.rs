@@ -43,6 +43,7 @@ impl From<PartialEncodeOptions> for Options {
 /// The compression knobs a build runs with.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 struct EncodeOptions {
     /// LZ-compress files when it makes them smaller.
     press: bool,
@@ -122,7 +123,7 @@ impl Builder {
 impl Builder {
     /// An empty archive of the given generation, packing the way Wolf does.
     #[wasm_bindgen(constructor)]
-    pub fn new(generation: Generation) -> Builder {
+    pub fn new(generation: Generation) -> Self {
         Self::from_dxa(DxaBuilder::new(generation.into()))
     }
 

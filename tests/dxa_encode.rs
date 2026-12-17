@@ -49,8 +49,6 @@ fn assert_same(what: &str, want: &[u8], got: &[u8]) {
     );
 }
 
-
-
 #[test]
 fn lzss_encodes_exactly_as_dxlib_does() {
     let records = codec_records(include_bytes!("../fixtures/dxa_lzss.bin"));

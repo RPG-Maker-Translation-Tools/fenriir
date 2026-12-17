@@ -683,3 +683,91 @@ fn parse_rejects_legacy_common_event_oversized_modern_tail() {
 
     assert!(CommonEvents::parse(&mut Cursor::new(&raw, false)).is_err());
 }
+
+#[test]
+#[cfg_attr(miri, ignore = "builds megabytes of paths")]
+fn many_records_cannot_share_one_long_name() {
+    use fenriir::dxa::{
+        header::{ATTRIBUTE_DIRECTORY, Directory, FLAG_NO_KEY, FileHead, Head, write_name},
+        huffman, lzss,
+    };
+
+    const RECORDS: u64 = 17_000;
+    let generation = Generation::V8;
+    let mut names = Vec::new();
+    write_name(&mut names, &[], &[]);
+    let long_at = names.len() as u64;
+    write_name(&mut names, &[b'a'; 4092], &[b'A'; 4092]);
+    let record = |name_address, attributes| {
+        FileHead {
+            name_address,
+            attributes,
+            data_address: 0,
+            data_size: 0,
+            time: [0; 3],
+            press_data_size: None,
+            huff_press_data_size: None,
+        }
+        .write(generation, 8)
+    };
+    let mut files = record(0, ATTRIBUTE_DIRECTORY);
+    let first = files.len() as u64;
+    for _ in 0..RECORDS {
+        files.extend(record(long_at, 0));
+    }
+    let dirs = Directory::new(generation, 0, u64::MAX, RECORDS, first).write(generation);
+    let (name_size, file_size) = (names.len() as u64, files.len() as u64);
+    let block = [names, files, dirs].concat();
+
+    let mut bytes = Head {
+        version: 8,
+        generation,
+        head_size: block.len() as u64,
+        data_start: 64,
+        name_table_start: 64,
+        file_table_start: name_size,
+        dir_table_start: name_size + file_size,
+        char_code_format: 932,
+        flags: FLAG_NO_KEY,
+        huffman_encode_kb: 0xFF,
+        reserve: [0; 15],
+    }
+    .write();
+    bytes.extend(huffman::encode(&lzss::encode(&block, false)));
+
+    assert!(matches!(
+        Archive::open(&bytes, b""),
+        Err(DxaError::Corrupt {
+            what: "paths too long in total"
+        })
+    ));
+}
+
+#[test]
+fn no_key_is_ignored_before_v8() {
+    for generation in [Generation::V5, Generation::V6] {
+        let options = Options {
+            no_key: true,
+            ..Options::wolf()
+        };
+        let mut builder = Builder::new(generation).options(options);
+        builder.insert(b"a", vec![1, 2, 3]).unwrap();
+        let bytes = builder.finish().unwrap();
+        let archive = Archive::open(&bytes, b"").unwrap();
+        assert_eq!(archive.read(&archive.entries()[0]).unwrap(), [1, 2, 3]);
+    }
+}
+
+#[test]
+fn a_tree_set_by_hand_cannot_make_an_archive_that_does_not_open() {
+    use fenriir::dxa::builder::{Builder, Dir, Node};
+
+    for name in [Vec::new(), b"a\0b".to_vec(), vec![b'a'; 4097]] {
+        let mut builder = Builder::new(Generation::V8);
+        builder.set_root(Dir {
+            children: vec![Node::Dir(Dir { name, ..Dir::default() })],
+            ..Dir::default()
+        });
+        assert!(matches!(builder.finish(), Err(DxaError::Invalid { .. })));
+    }
+}

@@ -18,6 +18,7 @@ fn json(value: &JsValue) -> String {
 }
 
 /// An options object with these flags.
+#[allow(clippy::unnecessary_wraps)]
 fn options(flags: &[(&str, bool)]) -> Option<fenriir_wasm::DumpOptionsParam> {
     let object = Object::new();
     for (name, value) in flags {

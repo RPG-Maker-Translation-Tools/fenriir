@@ -220,6 +220,7 @@ fn an_archive_file_is_read_with_its_key() {
         let mut key = FenriirBuffer {
             data: ptr::null_mut(),
             len: 0,
+            capacity: 0,
         };
         let bytes = take(fenriir_read_archive(
             path.as_ptr(),
@@ -260,6 +261,7 @@ fn an_archive_file_is_read_with_its_key() {
         let mut custom_key = FenriirBuffer {
             data: ptr::null_mut(),
             len: 0,
+            capacity: 0,
         };
         let custom_bytes = take(fenriir_read_archive(
             custom_path.as_ptr(),
@@ -340,7 +342,15 @@ fn a_directory_that_is_not_a_game_is_refused_with_a_message() {
 
         let not_utf8 = CString::new(vec![0xFFu8, 0xFE]).unwrap();
         assert!(fenriir_game_open(not_utf8.as_ptr(), &raw mut error).is_null());
-        assert_eq!(error, FenriirError::InvalidArgument);
+        // Unix paths are any bytes, so this is a folder that is not there; elsewhere it is not text.
+        assert_eq!(
+            error,
+            if cfg!(unix) {
+                FenriirError::NotAGame
+            } else {
+                FenriirError::InvalidArgument
+            }
+        );
     }
 }
 
@@ -448,6 +458,7 @@ fn the_version_and_error_names_are_readable() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn game_error_mappings_and_null_or_out_of_range_checks() {
     use fenriir_core::dxa::{builder::Builder, header::Generation};
 

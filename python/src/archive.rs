@@ -9,6 +9,7 @@
 
 use super::*;
 use dxa::{builder, header};
+use std::path::PathBuf;
 
 impl Model for builder::Node {
     fn get(obj: &Arg<'_>) -> PyResult<Self> {
@@ -67,6 +68,26 @@ pub struct Archive {
     #[pyo3(get)]
     detected: Option<Object>,
 }
+impl Archive {
+    fn from_vec(py: Python<'_>, data: Vec<u8>, key: Option<&[u8]>, extra_keys: Option<&Arg<'_>>) -> PyResult<Self> {
+        if let Some(key) = key {
+            if extra_keys.is_some() {
+                return Err(invalid("choose key or extra_keys"));
+            }
+            return Ok(Self {
+                inner: py.detach(|| dxa::Archive::open_owned(data, key)).checked()?,
+                detected: None,
+            });
+        }
+        let keys = keys(extra_keys)?;
+        let refs = keys.iter().map(Vec::as_slice).collect::<Vec<_>>();
+        let (inner, found) = py.detach(|| dxa::detect::open_owned(data, &refs)).checked()?;
+        Ok(Self {
+            inner,
+            detected: Some(detected(py, found)?),
+        })
+    }
+}
 #[pymethods]
 impl Archive {
     #[getter]
@@ -80,22 +101,15 @@ impl Archive {
     #[staticmethod]
     #[pyo3(signature=(data,key=None,*,extra_keys=None))]
     fn open(py: Python<'_>, data: &[u8], key: Option<&[u8]>, extra_keys: Option<&Arg<'_>>) -> PyResult<Self> {
-        if let Some(key) = key {
-            if extra_keys.is_some() {
-                return Err(invalid("choose key or extra_keys"));
-            }
-            return Ok(Self {
-                inner: py.detach(|| dxa::Archive::open_owned(data.to_vec(), key)).checked()?,
-                detected: None,
-            });
-        }
-        let keys = keys(extra_keys)?;
-        let refs = keys.iter().map(Vec::as_slice).collect::<Vec<_>>();
-        let (inner, found) = py.detach(|| dxa::detect::open_owned(data.to_vec(), &refs)).checked()?;
-        Ok(Self {
-            inner,
-            detected: Some(detected(py, found)?),
-        })
+        Self::from_vec(py, data.to_vec(), key, extra_keys)
+    }
+    /// Open the archive at `path`. The file is read straight into the archive, so it is not copied again - except that an
+    /// archive with Wolf's whole-file cipher (3.31+) is held twice for a moment when one of `extra_keys` opens it.
+    #[staticmethod]
+    #[pyo3(signature=(path,key=None,*,extra_keys=None))]
+    fn open_file(py: Python<'_>, path: PathBuf, key: Option<&[u8]>, extra_keys: Option<&Arg<'_>>) -> PyResult<Self> {
+        let data = py.detach(|| std::fs::read(&path))?;
+        Self::from_vec(py, data, key, extra_keys)
     }
     #[getter]
     fn head(&self, py: Python<'_>) -> PyResult<Object> {
@@ -109,6 +123,7 @@ impl Archive {
     const fn char_code_format(&self) -> u32 {
         self.inner.char_code_format()
     }
+    /// A new list on every access: bind it once instead of indexing the property inside a loop.
     #[getter]
     fn entries(slf: Py<Self>, py: Python<'_>) -> Vec<Entry> {
         (0..slf.get().inner.entries().len())
@@ -244,34 +259,4 @@ impl Builder {
         let builder = self.take()?;
         py.detach(|| builder.finish()).checked()
     }
-}
-
-pub fn parse_name(py: Python<'_>, table: &[u8], at: usize) -> PyResult<Object> {
-    let name = header::Name::parse(table, at).checked()?;
-    Ok(class!(py, Name).call1((name.original, name.upper))?.unbind())
-}
-#[pyfunction]
-pub fn write_name(original: &[u8], upper: &[u8]) -> PyResult<Vec<u8>> {
-    if upper.len() != original.len() || original.len() >= 4 * usize::from(u16::MAX) {
-        return Err(invalid("invalid archive name lengths"));
-    }
-    let mut data = Vec::new();
-    header::write_name(&mut data, original, upper);
-    Ok(data)
-}
-#[pyfunction]
-pub fn directory_parse(table: &[u8], at: usize, generation: &Arg<'_>) -> PyResult<(u64, u64, u64, u64)> {
-    let dir = header::Directory::parse(table, at, header::Generation::get(generation)?).checked()?;
-    Ok((
-        dir.directory_address,
-        dir.parent_directory_address,
-        dir.file_head_num,
-        dir.file_head_address,
-    ))
-}
-#[pyfunction]
-pub fn directory_write(generation: &Arg<'_>, fields: [u64; 4], target: &Arg<'_>) -> PyResult<(bool, Vec<u8>)> {
-    let [a, b, c, d] = fields;
-    let dir = header::Directory::new(header::Generation::get(generation)?, a, b, c, d);
-    Ok((dir.is_root(), dir.write(header::Generation::get(target)?)))
 }

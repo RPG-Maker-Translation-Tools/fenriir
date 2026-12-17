@@ -2,14 +2,16 @@
 
 use fenriir::{
     crypt::{
+        customrng::RngData,
         datadecrypt::{GAME_DAT_SEEDS, v2_0, v3_3, v3_5::FileKind},
         dxarckey,
     },
     dxa::{
         Archive,
-        builder::{Builder, Dir, File, Node},
+        builder::{Builder, Dir, File, Node, Options},
         detect::{self, key_for},
         header::Generation,
+        huffman, lzss,
     },
     error::{DxaError, WolfError},
     game::{self, DataFiles, Game, GameError},
@@ -35,8 +37,6 @@ mod fixture_check;
 fn bytes(text: &[u8]) -> Bytes<'static> {
     Bytes::from(text.to_vec())
 }
-
-
 
 /// A 3x2 map with one event of one page, as a pre-3.x editor would have written it.
 fn a_map(legacy: bool) -> Map<'static> {
@@ -171,8 +171,6 @@ fn a_database() -> Database<'static> {
     }
 }
 
-
-
 /// Put a Wolf 2.x crypt header of `header_len` bytes in front of `payload`, encrypted the way Wolf
 /// 2.x did: seeds from header bytes 0, 3 and 9.
 fn wolf2_encrypt(header: &[u8], payload: &[u8]) -> Vec<u8> {
@@ -204,8 +202,6 @@ fn map_headers() -> Vec<[u8; 20]> {
 
     vec![base, zero_indicator, pro_lookalike, pro_lookalike_54]
 }
-
-
 
 #[test]
 fn an_old_map_decrypts_parses_and_re_encodes_to_the_same_bytes() {
@@ -242,8 +238,6 @@ fn a_plain_map_with_its_magic_is_left_alone() {
     assert_eq!(DataFile::from_decoded(&decoded).finish().expect("re-encoding"), raw);
 }
 
-
-
 #[test]
 fn pre_magic_common_events_keep_both_tail_shapes_per_event() {
     let events = some_common_events();
@@ -271,8 +265,6 @@ fn old_common_events_survive_a_header_that_looks_like_wolf_pro() {
     assert_eq!(DataFile::from_decoded(&decoded).finish().expect("re-encoding"), raw);
 }
 
-
-
 #[test]
 fn a_project_keeps_the_row_names_its_dat_does_not_have_rows_for() {
     let database = a_database();
@@ -295,8 +287,6 @@ fn a_project_keeps_the_row_names_its_dat_does_not_have_rows_for() {
     assert_eq!(parsed.dump_dat(false), dat);
     assert_eq!(parsed.dump_project(), project);
 }
-
-
 
 /// A mix of sizes around the boundaries the whole-archive ciphers work in, and data both
 /// compressible and not.
@@ -430,8 +420,6 @@ fn cc2_pro_keys_are_read_raw_nuls_and_all() {
     let again = archive.rebuild().and_then(Builder::finish).expect("rebuilding");
     assert_eq!(again, bytes, "the archive did not repack to itself");
 }
-
-
 
 /// The files of a small pre-3.x game: an encrypted map, encrypted common events, and a database.
 fn game_files() -> Vec<(&'static str, Vec<u8>)> {
@@ -715,6 +703,7 @@ fn a_file_that_is_not_a_wolf_2_save_is_refused() {
 }
 
 /// A save with every record empty, at `version`.
+#[allow(clippy::default_trait_access)]
 fn blank_save(version: u16) -> Save {
     use fenriir::rpg::save::{
         parts::{Part1, Part2, Part3, Part4, Part5, Part7},
@@ -862,8 +851,6 @@ fn a_compressed_save_with_sizes_that_do_not_fit_is_refused() {
         );
     }
 }
-
-
 
 #[test]
 fn an_insert_that_cannot_be_made_changes_nothing() {
@@ -1026,8 +1013,6 @@ fn a_compressed_save_is_never_mistaken_for_an_older_one() {
     }
 }
 
-
-
 #[test]
 fn a_pro_key_passed_as_an_extra_key_opens_a_pro_archive() {
     let key = pro::dxarc_key(&mut cc2_carrier())
@@ -1121,6 +1106,21 @@ fn two_entries_that_would_become_one_file_are_not_both_extracted() {
 }
 
 #[test]
+fn a_bad_entry_extracts_nothing_of_its_archive() {
+    let dir = TempDir::new("bad_entry_first");
+    let key = key_for(0x13A).expect("a built-in key").key;
+    let mut builder = Builder::new(Generation::V8).key(key).crypt_version(0x13A);
+    builder.insert(b"a.png", vec![1]).unwrap();
+    builder.insert(b"../escape.png", vec![2]).unwrap();
+    std::fs::write(dir.path().join("Data.wolf"), builder.finish().unwrap()).unwrap();
+
+    let out = dir.path().join("out");
+    let result = Game::open(dir.path()).unwrap().extract_all(&out, &[]);
+    assert!(matches!(result, Err(GameError::UnsafePath(_))), "{result:?}");
+    assert!(!out.join("a.png").exists());
+}
+
+#[test]
 fn a_builder_matches_names_as_the_game_does_and_refuses_ones_it_cannot_reopen() {
     let mut builder = Builder::new(Generation::V8);
     builder.insert(b"BasicData/Game.dat", vec![1]).unwrap();
@@ -1158,6 +1158,7 @@ fn a_database_cannot_declare_far_more_fields_than_it_has() {
 }
 
 #[test]
+#[allow(clippy::large_stack_arrays)]
 fn a_save_that_would_not_read_back_is_invalid() {
     use fenriir::rpg::save::variables::{Row, VariableType};
 
@@ -1315,8 +1316,6 @@ fn a_link_back_up_the_tree_is_not_followed_when_reading_loose_files() {
     assert_eq!(files.raw().len(), 1);
 }
 
-
-
 /// A payload of another length goes back through every layer a data file can carry: the ciphers
 /// and the LZ4 sizes depend on the length, and a translation always changes it.
 #[test]
@@ -1414,8 +1413,6 @@ fn a_payload_of_another_length_re_encodes_through_every_layer() {
     }
 }
 
-
-
 /// A packed map whose LZ4 header claims `claimed` bytes behind a body of `body` zeros.
 fn packed_map_claiming(claimed: u32, body: usize) -> Vec<u8> {
     let mut map = a_map(false);
@@ -1458,8 +1455,6 @@ fn an_lz4_size_no_save_has_is_refused_before_it_is_allocated() {
         other => panic!("{:?}", other.map(|_| ())),
     }
 }
-
-
 
 #[test]
 fn extracting_lets_a_later_archive_replace_an_earlier_one_as_loading_does() {
@@ -2014,6 +2009,7 @@ fn game_dat_string_count_14_and_validate() {
 }
 
 #[test]
+#[allow(clippy::items_after_statements)]
 fn decoded_check_payload_and_map_unknown4_and_list16_clamp_and_legacy_key() {
     use fenriir::rpg::{
         coder::Sink,
@@ -2078,4 +2074,99 @@ fn decoded_check_payload_and_map_unknown4_and_list16_clamp_and_legacy_key() {
     db.types[0].description = bytes(b"\x02alpha\n\x03beta\x00");
     db.fix_pro35_descriptions();
     assert_eq!(db.types[0].description.as_slice(), b"alpha\nbeta");
+}
+
+#[test]
+fn inserting_a_name_given_by_rename_does_not_duplicate_it() {
+    let mut builder = Builder::new(Generation::V8).key(b"k");
+    builder.insert(b"a.txt", vec![1]).unwrap();
+    let Some(Node::File(file)) = builder.node_mut(b"a.txt") else {
+        panic!("a.txt is missing");
+    };
+    file.name = b"b.txt".to_vec();
+    builder.insert(b"b.txt", vec![2]).unwrap();
+    assert_eq!(builder.root.children.len(), 1);
+}
+
+#[test]
+fn renames_in_a_directory_are_seen_after_other_inserts_and_meta_calls() {
+    let mut builder = Builder::new(Generation::V8).key(b"k");
+    for name in ["d/a.txt", "d/b.txt", "d/c.txt"] {
+        builder.insert(name.as_bytes(), vec![1]).unwrap();
+        assert!(builder.node_mut(name.as_bytes()).is_some());
+    }
+    let Some(Node::File(file)) = builder.node_mut(b"d/a.txt") else {
+        panic!("d/a.txt is missing");
+    };
+    file.name = b"z.txt".to_vec();
+    // The old name is free again and the new one is taken.
+    builder.insert(b"D/Z.TXT", vec![2]).unwrap();
+    builder.insert(b"d/a.txt", vec![3]).unwrap();
+    let Some(Node::Dir(dir)) = builder.root.children.first() else {
+        panic!("d is missing");
+    };
+    assert_eq!(dir.children.len(), 4);
+}
+
+#[test]
+fn a_seed_index_outside_the_header_is_refused() {
+    let mut data = [0; 64];
+    let mut state = RngData::new();
+    assert!(v3_3::init(&mut data, [10, 0, 0]).is_none());
+    assert!(v3_3::decrypt(&mut data, &mut state, [0, 99, 0]).is_none());
+    assert!(v3_3::encrypt(&mut data, &mut state, [0, 0, 99]).is_none());
+}
+
+/// An LZ stream declaring more than its archive does is refused before it is decoded.
+#[test]
+fn an_oversized_lz_declaration_is_refused_up_front() {
+    let options = Options {
+        huffman_encode_kb: 0,
+        no_key: true,
+        ..Options::wolf()
+    };
+    let mut builder = Builder::new(Generation::V8).options(options);
+    builder.insert(b"a.txt", vec![7; 4096]).unwrap();
+    let bytes = builder.finish().unwrap();
+
+    let archive = Archive::open(&bytes, b"").unwrap();
+    let entry = &archive.entries()[0];
+    let at = (archive.data_start() + entry.head().data_address) as usize;
+    let mut file = bytes.clone();
+    file[at..at + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+    let damaged = Archive::open(&file, b"").unwrap();
+    assert_eq!(
+        damaged.read(&damaged.entries()[0]),
+        Err(DxaError::Corrupt {
+            what: "file decoded to the wrong length"
+        })
+    );
+
+    let table = archive.head().name_table_start as usize;
+    let block = huffman::decode(&bytes[table..]).unwrap();
+
+    // The size of the second file-table entry, after the root's: 2 GiB, past what is decompressed.
+    let mut tables = lzss::decode(&block).unwrap();
+    let size_at = archive.head().file_table_start as usize + 72 + 48;
+    tables[size_at..size_at + 8].copy_from_slice(&(1u64 << 31).to_le_bytes());
+    let mut huge = bytes[..table].to_vec();
+    huge.extend(huffman::encode(&lzss::encode(&tables, false)));
+    let huge = Archive::open(&huge, b"").unwrap();
+    assert_eq!(
+        huge.read(&huge.entries()[0]),
+        Err(DxaError::Corrupt {
+            what: "compressed file too large"
+        })
+    );
+
+    let mut block = block;
+    block[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut header = bytes[..table].to_vec();
+    header.extend(huffman::encode(&block));
+    assert_eq!(
+        Archive::open(&header, b"").err(),
+        Some(DxaError::Corrupt {
+            what: "header block size"
+        })
+    );
 }

@@ -10,14 +10,6 @@ Rename the first map event and repack the archive.
 python python/examples/basic.py Data.wolf edited.wolf
 ```
 
-## [`primitives.py`](primitives.py)
-
-Generate seed bytes and round-trip a Wolf 2.x payload. Verify an LZSS and Huffman round trip with Wolf's SHA-512 and check the LZ4 output bound.
-
-```sh
-python python/examples/primitives.py
-```
-
 ## [`unpack.py`](unpack.py)
 
 Extract the game archives to a new directory.

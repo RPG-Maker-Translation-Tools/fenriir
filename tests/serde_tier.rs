@@ -43,17 +43,6 @@ fn a_map_serialises_to_json() {
     assert_eq!(json["events"].as_array().unwrap().len(), 0);
 }
 
-#[test]
-fn a_map_serialises_to_yaml() {
-    let bytes = tiny_map();
-    let decoded = Decoded::load(&bytes, FileType::Map, None).unwrap();
-    let map = Map::parse(&mut decoded.cursor()).unwrap();
-
-    let yaml = yaml_serde::to_string(&map).unwrap();
-    assert!(yaml.contains("tileset_id: 1"), "{yaml}");
-    assert!(yaml.contains("unknown3: map"), "{yaml}");
-}
-
 /// Build one command: `Message` with a single string argument.
 fn message_command(text: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();

@@ -26,7 +26,9 @@ const fn version_name(version: ProVersion) -> &'static str {
 }
 
 /// Recover a Wolf Pro game's archive key from its carrier file - one of `Game`, `List`, `Data2`,
-/// `GameFile` or `BasicData2` (any extension) in the game's data folder. Pass the key to the
+/// `GameFile` or `BasicData2` (any extension) in the game's data folder.
+///
+/// Pass the key to the
 /// `Archive` constructor in its `extraKeys`; when there is a `proKey`, as one array holding the
 /// key, a zero byte and the `proKey`.
 ///
@@ -95,7 +97,9 @@ impl From<UnprotectKind> for unprotect::Kind {
     }
 }
 
-/// Pro v1: decrypt a data file, drop the embedded key, and put its real magic back. Returns
+/// Pro v1: decrypt a data file, drop the embedded key, and put its real magic back.
+///
+/// Returns
 /// `{ data, projectSeed }`, where `projectSeed` is what the paired `.project` needs for
 /// `proUnprotectV1Project` - a sign-extended byte, widened to 32 bits.
 #[wasm_bindgen(js_name = proUnprotectV1Dat, unchecked_return_type = "Unprotected")]

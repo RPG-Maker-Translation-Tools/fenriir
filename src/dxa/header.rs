@@ -477,12 +477,8 @@ impl<'a> Name<'a> {
 }
 
 fn trim_nul(bytes: &[u8]) -> &[u8] {
-    match bytes.iter().position(|b| *b == 0) {
-        Some(at) => &bytes[..at],
-        None => bytes,
-    }
+    bytes.iter().position(|b| *b == 0).map_or(bytes, |at| &bytes[..at])
 }
-
 
 //
 // The mirror of the `parse` methods above, laying the same fields back out at the same offsets.

@@ -45,12 +45,6 @@ Keep the `Decoded` object to restore the original encoding. For saves, edit the 
 
 Use `proDxarcKey` with a [Pro carrier](examples/pro.mjs). [WolfX assets](examples/wolfx.mjs) use a dictionary built from game data.
 
-### Work with individual blocks
-
-The [primitives example](examples/primitives.mjs) applies LZSS before Huffman coding and reverses the order when decoding. For a complete archive entry, use the archive reader instead.
-
-The API is documented on its declarations in the generated `fenriir_wasm.d.ts`.
-
 ## License
 
 Licensed under [WTFPL](https://www.wtfpl.net/).

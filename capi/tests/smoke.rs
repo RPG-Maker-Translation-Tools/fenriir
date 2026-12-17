@@ -1,7 +1,8 @@
 use fenriir::{
     FenriirBuffer, FenriirError, FenriirFileType, fenriir_archive_entry_count, fenriir_archive_entry_name,
-    fenriir_archive_entry_size, fenriir_archive_free, fenriir_archive_key, fenriir_archive_open, fenriir_archive_read,
-    fenriir_buffer_free, fenriir_decode, fenriir_from_json, fenriir_to_json,
+    fenriir_archive_entry_size, fenriir_archive_free, fenriir_archive_key, fenriir_archive_open,
+    fenriir_archive_open_borrowed, fenriir_archive_read, fenriir_buffer_free, fenriir_decode, fenriir_from_json,
+    fenriir_set_allocator, fenriir_set_panic_handler, fenriir_to_json,
 };
 use std::ptr;
 
@@ -75,6 +76,24 @@ fn a_null_input_is_refused_rather_than_dereferenced() {
     // Freeing nothing, and a null archive, are both fine.
     unsafe { fenriir_buffer_free(buffer) };
     unsafe { fenriir_archive_free(ptr::null_mut()) };
+}
+
+#[test]
+fn a_borrowed_archive_reads_the_callers_bytes_in_place() {
+    let bytes = archive_bytes();
+    let mut error = FenriirError::WolfMalformed;
+    let archive = unsafe {
+        fenriir_archive_open_borrowed(bytes.as_ptr(), bytes.len(), ptr::null(), ptr::null(), 0, &raw mut error)
+    };
+    assert!(!archive.is_null());
+    assert_eq!(error, FenriirError::Ok);
+    assert_eq!(unsafe { fenriir_archive_entry_count(archive) }, MAPS + 1);
+    let read = unsafe { take(fenriir_archive_read(archive, 0, &raw mut error)) };
+    assert_eq!(error, FenriirError::Ok);
+    assert!(!read.is_empty());
+    unsafe { fenriir_archive_free(archive) };
+    // Only now may the input go.
+    drop(bytes);
 }
 
 #[test]
@@ -243,4 +262,12 @@ fn an_old_encrypted_map_goes_to_json_and_back_to_its_decoded_bytes() {
     };
     assert_eq!(error, FenriirError::Ok);
     assert_eq!(direct, decoded, "fenriir_decode undid the old wrapper");
+}
+
+#[test]
+fn missing_runtime_callbacks_are_refused() {
+    unsafe {
+        assert!(!fenriir_set_allocator(None, None));
+        fenriir_set_panic_handler(None);
+    }
 }

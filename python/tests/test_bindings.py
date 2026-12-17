@@ -19,16 +19,13 @@ from fenriir import (
     Generation,
     game,
     pro,
-    rng,
     wolfx,
 )
-from fenriir.crypt import KeyBuf, aes, customrng, dxarckey, sha512
-from fenriir.crypt.chacha20 import Cipher
-from fenriir.crypt.datadecrypt import DEFAULT_SEEDS, GAME_DAT_SEEDS, v2_0, v3_3, v3_5
-from fenriir.dxa import builder as dxa_builder, detect, header, huffman, key, lzss
+from fenriir.dxa import builder as dxa_builder, detect
 from fenriir.error import DxaError, GameError, ProError, WolfError, WolfxError
 from fenriir.pro import unprotect
-from fenriir.rpg import Cursor, DataFile, Sink, from_json, to_json
+from fenriir.rpg import DataFile, from_json, to_json
+from fenriir.rpg.coder import FileKind, StepV2_0, StepV3_5
 from fenriir.rpg.command import (
     Command,
     CommandKind,
@@ -37,7 +34,6 @@ from fenriir.rpg.command import (
     command_info,
 )
 from fenriir.rpg.save import RawSave, Save
-from fenriir.rpg.save.wire import List16, Text16
 
 SEEDS = Path(__file__).resolve().parents[2] / "fuzz" / "seeds"
 
@@ -79,17 +75,6 @@ class TestBindings(unittest.TestCase):
             gc.collect()
             self.assertEqual(entry.size, 5)
 
-    def test_header(self):
-        data = header.write_name(b"abc", b"ABC")
-        self.assertEqual(header.Name.parse(data, 0).original, b"abc")
-        for gen in Generation:
-            directory = header.Directory(gen, 0, gen.none(), 2, 4)
-            self.assertTrue(directory.is_root())
-            self.assertEqual(
-                header.Directory.parse(directory.write(gen), 0, gen), directory
-            )
-            self.assertFalse(header.Directory(gen, 0, 0, 2, 4).is_root())
-
     def test_game(self):
         with TemporaryDirectory() as folder:
             root = Path(folder)
@@ -98,21 +83,54 @@ class TestBindings(unittest.TestCase):
             builder.key(detect.KNOWN_KEYS[-1].key)
             builder.insert(b"BasicData/Game.dat", seed("Game.dat"))
             (root / "Data.wolf").write_bytes(builder.finish())
+            from_file = Archive.open_file(root / "Data.wolf")
+            from_bytes = Archive.open((root / "Data.wolf").read_bytes())
+            self.assertEqual(
+                from_file.read(from_file.entries[0]),
+                from_bytes.read(from_bytes.entries[0]),
+            )
+            del from_file
             opened = Game.open(root)
             self.assertTrue(opened.has_executable)
             self.assertEqual(opened.root, root)
             files = DataFiles.load(opened)
             (item,) = files.decode_all()
             self.assertEqual(item.raw, seed("Game.dat"))
-            self.assertEqual(game.decode_file(files.raw, 0).bytes, item.decoded.bytes)
+            self.assertEqual(files.decode(0).bytes, item.decoded.bytes)
             self.assertEqual(
                 game.parse_game_dat(item.name, item.decoded), item.decoded.parse()
             )
             self.assertEqual(game.wolfx_dictionary([item]).keys, {b""})
+            self.assertEqual(files.wolfx_dictionary().keys, {b""})
             opened.extract_all(root / "out")
             self.assertEqual(
                 next((root / "out").rglob("Game.dat")).read_bytes(), item.raw
             )
+
+    def test_decode_file_matches_decode_all(self):
+        pair = seed("database.pair")
+        dat_len = int.from_bytes(pair[-2:], "little")
+        dat, project = pair[:dat_len], pair[dat_len:-2]
+        # Pro lookalike marker bytes: a tileset in a non-Pro game decodes as legacy.
+        tileset = bytearray(32)
+        tileset[1], tileset[5] = 0x50, 0x55
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "Game.exe").touch()
+            builder = Builder(Generation.V8)
+            builder.key(detect.KNOWN_KEYS[-1].key)
+            builder.insert(b"BasicData/DataBase.dat", dat)
+            builder.insert(b"BasicData/DataBase.project", project)
+            builder.insert(b"BasicData/TileSetData.dat", bytes(tileset))
+            (root / "Data.wolf").write_bytes(builder.finish())
+            files = DataFiles.load(Game.open(root))
+            decoded = files.decode_all()
+            self.assertEqual(len(decoded), 3)
+            for index, item in enumerate(decoded):
+                single = files.decode(index)
+                self.assertEqual(single.bytes, item.decoded.bytes, item.name)
+            with self.assertRaises(IndexError):
+                files.decode(len(decoded))
 
     def test_examples(self):
         examples = Path(__file__).resolve().parents[1] / "examples"
@@ -138,7 +156,6 @@ class TestBindings(unittest.TestCase):
             def run(name, *args):
                 subprocess.run([sys.executable, examples / f"{name}.py", *args], check=True)
 
-            run("primitives")
             run("fixture_check", root)
             run("inspect_game", root)
             run("dump_text", root)
@@ -199,10 +216,6 @@ class TestBindings(unittest.TestCase):
         model = data.parse(project)
         self.assertEqual(model.dump_dat(data.was_encrypted), data.bytes)
         self.assertEqual(model.dump_project(), project.bytes)
-        self.assertEqual(
-            type(model).parse(data.cursor(), project.cursor(), data.was_encrypted),
-            model,
-        )
         for db_type in model.types:
             for field in db_type.fields:
                 for row in db_type.rows:
@@ -240,38 +253,6 @@ class TestBindings(unittest.TestCase):
         with self.assertRaises(ValueError):
             save.dump()
 
-    def test_wire(self):
-        from fenriir.rpg.map import MAGIC
-
-        sink = Sink(True)
-        sink.write_magic(MAGIC)
-        sink.u64(2**64 - 1)
-        items = [Text16(b"abc\0"), Text16(b"\xff")]
-        List16(Text16).write(items, sink, 0)
-        cur = Cursor(bytes(sink), False)
-        self.assertTrue(cur.has_magic(MAGIC))
-        cur.verify_magic(MAGIC)
-        self.assertTrue(cur.is_utf8)
-        self.assertEqual(cur.u64(), 2**64 - 1)
-        self.assertEqual(List16(Text16).read(cur, 0), items)
-        self.assertTrue(cur.is_empty())
-        with self.assertRaises(WolfError) as error:
-            cur.u8()
-        self.assertEqual(error.exception.kind, "Truncated")
-        from fenriir.rpg.save.wire import Array, Block, Scalar
-
-        for bad in (
-            lambda: Block(4).validate(b"x", 0),
-            lambda: Array(Scalar(1), 2).validate([1], 0),
-            lambda: Scalar(1).validate(256, 0),
-            lambda: Scalar(1).write(256, Sink(False), 0),
-        ):
-            with self.assertRaises(WolfError) as err:
-                bad()
-            self.assertEqual(err.exception.kind, "Invalid")
-        with self.assertRaises(IndexError):
-            type(MAGIC)(b"abc", -1).encoded(True)
-
     def test_command(self):
         cmd = Command(CommandKind.MESSAGE, [], [b"hello"], 0, None, 0, b"")
         self.assertEqual(cmd.displayed_text(), [b"hello"])
@@ -292,56 +273,10 @@ class TestBindings(unittest.TestCase):
         self.assertIn(b"", dictionary.keys)
         dictionary.harvest([pro_cmd])
         self.assertIn(b"secret", dictionary.keys)
-        cmd.validate(False)
-        bad_cmd = Command(CommandKind.MESSAGE, [1] * 256, [], 0, None, 0, b"")
-        sink = Sink(False)
-        with self.assertRaises(WolfError) as err:
-            bad_cmd.dump(sink, False)
-        self.assertEqual(err.exception.kind, "Invalid")
-        self.assertEqual(bytes(sink), b"")
-        from fenriir.rpg.common_events import CommonEvents
-        from fenriir.rpg.map import Map
 
-        with self.assertRaises(WolfError):
-            CommonEvents(True, True, 0, [], 0).write(sink)
-        with self.assertRaises(WolfError):
-            Map(False, False, 0, 0, b"", 0, 1, 1, None, 1, b"", []).write(sink)
-
-    def test_primitives(self):
-        data = b"\x00\xffhello" * 100
-        packed_lzss = lzss.encode(data, False)
-        self.assertEqual(lzss.decoded_size(packed_lzss), len(data))
-        self.assertEqual(lzss.decode(packed_lzss), data)
-        packed_huff = huffman.encode(data)
-        self.assertEqual(huffman.decoded_size(packed_huff), len(data))
-        self.assertEqual(huffman.decode(packed_huff), data)
+    def test_wolfx_and_pro(self):
         self.assertTrue(pro.validate_protection_key(b"abc123"))
         self.assertFalse(pro.validate_protection_key(b""))
-        self.assertNotEqual(wolfx.fnv1(data), 0)
-        self.assertEqual(key.crc32_of(iter(data)), key.crc32(data))
-        self.assertEqual(rng.Mt19937(5489).next(), 3499211612)
-        self.assertEqual(len(sha512.digest(sha512.hash(data))), 128)
-        self.assertEqual(v2_0.decrypt(v2_0.encrypt(data, b"123"), b"123"), data)
-        cipher = Cipher(bytes(32), bytes(12))
-        self.assertEqual(
-            Cipher(bytes(32), bytes(12)).apply_at(31, cipher.apply_at(31, data)), data
-        )
-        state = customrng.RngData()
-        self.assertEqual(len(state.data), state.OUTER_LEN)
-        with self.assertRaises(ValueError):
-            v3_3.init(data, [1, 2, 10000])
-        with self.assertRaises(ValueError):
-            aes.key_expansion(aes.round_key(), b"bad")
-
-        # KeyBuf / bytearray accepted by ProKey.split and models.
-        kb = KeyBuf(b"abc\x001234")
-        split = dxarckey.ProKey.split(kb)
-        self.assertEqual(bytes(split.key), b"abc")
-        self.assertEqual(split.pro_key, b"1234")
-        with self.assertRaises(ValueError):
-            KeyBuf(b"x" * 261)
-        rng_xor = rng.MsvcRand(7)
-        self.assertEqual(rng.MsvcRand(7).xor(rng_xor.xor(data)), data)
         dictionary = wolfx.Dictionary()
         dictionary.harvest([
             Command(CommandKind.SET_STRING, [5], [b"magic_word"], 0, None, 0, b""),
@@ -351,19 +286,6 @@ class TestBindings(unittest.TestCase):
         cracked = wolfx.crack(seed("x.wolfx"), dictionary)
         self.assertEqual(cracked.payload(), cracked.data[cracked.data_offset :])
         self.assertEqual(wolfx.crack(seed("x.wolfx"), dictionary, cracked), cracked)
-
-        # v3_3 / v3_5 datadecrypt roundtrips.
-        buf33 = bytearray(b"\x00\x50\x00\x00\x00\x55" + bytes(40))
-        rd = customrng.RngData()
-        enc33, _ = v3_3.encrypt(bytes(buf33), rd, DEFAULT_SEEDS)
-        dec33, _ = v3_3.decrypt(enc33, rd, DEFAULT_SEEDS)
-        self.assertEqual(dec33, bytes(buf33))
-
-        buf35 = bytearray(160)
-        buf35[1] = 0x50
-        buf35[5] = 0x57
-        enc35, _ = v3_5.encrypt(bytes(buf35), v3_5.FileKind.GAME_DAT)
-        self.assertEqual(v3_5.decrypt(enc35, v3_5.FileKind.GAME_DAT)[0], bytes(buf35))
 
     def test_builder_cycle_legacy_and_unprotect(self):
         # Builder.root rejects cyclic directory trees and invalidates dir_index.
@@ -398,36 +320,21 @@ class TestBindings(unittest.TestCase):
 
         # Decoded.load_legacy treats Pro-marked 2.x tileset as legacy 2.x.
         plain_ts = b"\x00\x01\x02\x03" * 8
-        enc_ts = bytearray(b"\x01\x50\x02\x03\x04\x56\x06\x07\x08\x09")
-        enc_ts.extend(v2_0.encrypt(plain_ts, bytes([enc_ts[0], enc_ts[3], enc_ts[9]])))
-        dec_ts = Decoded.load_legacy(bytes(enc_ts), FileType.TILE_SET_DATA)
+        header = b"\x01\x50\x02\x03\x04\x56\x06\x07\x08\x09"
+        enc_ts = DataFile(plain_ts, [StepV2_0(header, [0, 3, 9])]).finish()
+        dec_ts = Decoded.load_legacy(enc_ts, FileType.TILE_SET_DATA)
         self.assertEqual(dec_ts.bytes, plain_ts)
 
-        # pro.unprotect v1_dat, v1_project, v35_dat, v35_project, game_dat_update_size.
-        v1_body = b"body" * 16
-        plain_v1 = bytearray(0x13 + 4 + len(v1_body))
-        plain_v1[0x0F:0x13] = (4).to_bytes(4, "little")
-        plain_v1[0x13:0x17] = b"key!"
-        plain_v1[0x17:] = v1_body
-        seeds = bytes(plain_v1[i] for i in DEFAULT_SEEDS)
-        enc_v1 = bytearray(plain_v1)
-        enc_v1[:] = v2_0.encrypt(bytes(enc_v1), seeds)
-        for i, s in zip(DEFAULT_SEEDS, seeds):
-            enc_v1[i] = s
-        _, unp_v1, proj_seed = unprotect.v1_dat(bytes(enc_v1), unprotect.Kind.COMMON_EVENT)
-        self.assertEqual(unp_v1[8], 0x43)
-        self.assertTrue(unp_v1.endswith(v1_body))
-        proj_enc = unprotect.v1_project(b"proj", proj_seed)
-        self.assertEqual(unprotect.v1_project(proj_enc, proj_seed), b"proj")
-
-        v35_plain = bytearray(160)
-        v35_plain[1] = 0x50
-        v35_plain[5] = 0x57
-        v35_plain[143:] = b"payload" * 2 + b"abc"
-        v35_enc, _ = v3_5.encrypt(bytes(v35_plain), v3_5.FileKind.DATA_BASE)
-        _, unp_v35 = unprotect.v35_dat(v35_enc, v3_5.FileKind.DATA_BASE)
-        self.assertTrue(unp_v35.endswith(v35_plain[143:]))
+        magic = b"\x00W\x00\x00OLUFM\x00"
+        v35_header = bytearray(143)
+        v35_header[1], v35_header[5] = 0x50, 0x57
+        body = b"payload" * 2 + b"abc"
+        step = StepV3_5(bytes(v35_header), FileKind.DATA_BASE)
+        v35_enc = DataFile(magic + body, [step]).finish()
+        _, unp_v35 = unprotect.v35_dat(v35_enc, FileType.DATA_BASE)
+        self.assertEqual(unp_v35, magic + body)
         self.assertEqual(unprotect.v35_project(unprotect.v35_project(b"abc")), b"abc")
+        self.assertEqual(unprotect.v1_project(unprotect.v1_project(b"proj", 7), 7), b"proj")
 
         synthetic_gd = bytearray(38)
         synthetic_gd[34:38] = (99).to_bytes(4, "little")
@@ -443,8 +350,6 @@ class TestBindings(unittest.TestCase):
             pro.dxarc_key(b"")
         with self.assertRaises(WolfxError):
             wolfx.crack(b"", wolfx.Dictionary())
-        with self.assertRaises(IndexError):
-            game.decode_file([], 0)
         subprocess.run(
             [
                 sys.executable,

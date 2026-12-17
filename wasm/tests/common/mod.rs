@@ -18,38 +18,46 @@ pub fn get(object: &JsValue, name: &str) -> JsValue {
 }
 
 /// A property of a JS object, set.
+#[allow(dead_code)]
 pub fn set(object: &JsValue, name: &str, value: &JsValue) {
     Reflect::set(object, &JsValue::from_str(name), value).expect("a writable property");
 }
 
 /// An element of a JS array.
+#[allow(dead_code)]
 pub fn at(array: &JsValue, index: u32) -> JsValue {
     array.unchecked_ref::<Array>().get(index)
 }
 
+#[allow(dead_code)]
 pub fn len(array: &JsValue) -> u32 {
     array.unchecked_ref::<Array>().length()
 }
 
+#[allow(dead_code)]
 pub fn text(value: &JsValue) -> String {
     value.as_string().expect("a string")
 }
 
+#[allow(dead_code)]
 pub fn number(value: &JsValue) -> f64 {
     value.as_f64().expect("a number")
 }
 
+#[allow(dead_code)]
 pub fn uint8(value: &JsValue) -> Vec<u8> {
     value.clone().dyn_into::<Uint8Array>().expect("a Uint8Array").to_vec()
 }
 
 /// A JS array of `Uint8Array`s.
+#[allow(dead_code)]
 pub fn keys(keys: &[&[u8]]) -> fenriir_wasm::ExtraKeysParam {
     let array: Array = keys.iter().map(|key| JsValue::from(Uint8Array::from(*key))).collect();
     JsValue::from(array).unchecked_into()
 }
 
 /// What a failed call throws, as the code the caller would branch on.
+#[allow(dead_code)]
 pub fn code_of<T, E: Into<JsValue>>(result: Result<T, E>) -> String {
     match result {
         Ok(_) => panic!("expected a failure"),
@@ -62,11 +70,13 @@ pub fn code_of<T, E: Into<JsValue>>(result: Result<T, E>) -> String {
     }
 }
 
+#[allow(dead_code)]
 pub fn bytes(text: &[u8]) -> Bytes<'static> {
     Bytes::from(text.to_vec())
 }
 
 /// The deterministic filler the vector harness uses.
+#[allow(dead_code)]
 pub fn fill(len: usize, seed: u32) -> Vec<u8> {
     let mut s = seed;
     (0..len)
@@ -78,6 +88,7 @@ pub fn fill(len: usize, seed: u32) -> Vec<u8> {
 }
 
 /// Split a fixture of `u32 raw_len, u32 pressed_len, raw, pressed` records.
+#[allow(dead_code)]
 pub fn codec_records(fixture: &[u8]) -> Vec<(&[u8], &[u8])> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -95,6 +106,7 @@ pub fn codec_records(fixture: &[u8]) -> Vec<(&[u8], &[u8])> {
 }
 
 /// Split a fixture of `u8 length, bytes` records.
+#[allow(dead_code)]
 pub fn records(bytes: &[u8]) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut at = 0;
@@ -106,6 +118,7 @@ pub fn records(bytes: &[u8]) -> Vec<&[u8]> {
     out
 }
 
+#[allow(dead_code)]
 pub fn u32s(bytes: &[u8]) -> Vec<u32> {
     bytes
         .as_chunks::<4>()
@@ -116,6 +129,7 @@ pub fn u32s(bytes: &[u8]) -> Vec<u32> {
 }
 
 /// A 3x2 map with one event of one page holding the given commands.
+#[allow(dead_code)]
 pub fn a_map_with(legacy: bool, commands: Vec<Command<'static>>) -> Map<'static> {
     let tiles: Vec<u8> = (0..3u32 * 2 * 3).flat_map(|tile| (tile * 11).to_le_bytes()).collect();
 
@@ -159,10 +173,12 @@ pub fn a_map_with(legacy: bool, commands: Vec<Command<'static>>) -> Map<'static>
     }
 }
 
+#[allow(dead_code)]
 pub fn a_map(legacy: bool) -> Map<'static> {
     a_map_with(legacy, Vec::new())
 }
 
+#[allow(dead_code)]
 fn a_command(kind: CommandKind, args: Vec<u32>, strings: &[&[u8]]) -> Command<'static> {
     Command {
         kind,
@@ -176,25 +192,30 @@ fn a_command(kind: CommandKind, args: Vec<u32>, strings: &[&[u8]]) -> Command<'s
 }
 
 /// A message command showing `text`.
+#[allow(dead_code)]
 pub fn a_message(text: &[u8]) -> Command<'static> {
     a_command(CommandKind::Message, vec![0], &[text])
 }
 
 /// A command assigning `value` to string variable `id`.
+#[allow(dead_code)]
 pub fn set_string(id: u32, value: &[u8]) -> Command<'static> {
     a_command(CommandKind::SetString, vec![id], &[value])
 }
 
 /// A command assigning `value` to numeric variable `id`.
+#[allow(dead_code)]
 pub fn set_variable(id: u32, value: u32) -> Command<'static> {
     a_command(CommandKind::SetVariable, vec![id, value], &[])
 }
 
 /// A Wolf Pro command setting the `.wolfx` key of a folder.
+#[allow(dead_code)]
 pub fn set_wolfx_key(folder: &[u8], key: &[u8]) -> Command<'static> {
     a_command(CommandKind::ProFeature, vec![7], &[folder, key])
 }
 
+#[allow(dead_code)]
 fn a_common_event(id: u32, tail: EventTail<'static>) -> CommonEvent<'static> {
     CommonEvent {
         id,
@@ -213,6 +234,7 @@ fn a_common_event(id: u32, tail: EventTail<'static>) -> CommonEvent<'static> {
 }
 
 /// A pre-magic `CommonEvent.dat` with one event of each tail shape.
+#[allow(dead_code)]
 pub fn some_common_events() -> CommonEvents<'static> {
     let mut block = Vec::new();
     block.extend_from_slice(&5u32.to_le_bytes());
@@ -241,6 +263,7 @@ pub fn some_common_events() -> CommonEvents<'static> {
 }
 
 /// A database whose `.project` lists two more row names than its `.dat` holds rows.
+#[allow(dead_code)]
 pub fn a_database() -> Database<'static> {
     let field = |name: &[u8], kind: u8, index_info: u32| Field {
         name: bytes(name),
@@ -276,6 +299,7 @@ pub fn a_database() -> Database<'static> {
 }
 
 /// A Wolf 2.x crypt header in front of an encrypted payload: seeds from header bytes 0, 3 and 9.
+#[allow(dead_code)]
 pub fn wolf2_encrypt(header: &[u8], payload: &[u8]) -> Vec<u8> {
     let mut body = payload.to_vec();
     v2_0::encrypt(&mut body, [header[0], header[3], header[9]]);
@@ -286,15 +310,18 @@ pub fn wolf2_encrypt(header: &[u8], payload: &[u8]) -> Vec<u8> {
 }
 
 /// A 20-byte map crypt header whose byte 1 is the Wolf Pro marker without it being Pro.
+#[allow(dead_code)]
 pub const PRO_LOOKALIKE_MAP_HEADER: [u8; 20] = [
     0x9A, 0x50, 0x42, 0x77, 0x05, 0x28, 0x00, 0x31, 0x00, 0xD3, 0x30, 0x56, 0x71, 0x6B, 0x02, 0x3D, 0x1F, 0x44, 0x24,
     0x51,
 ];
 
 /// The same for common events, whose header is 10 bytes.
+#[allow(dead_code)]
 pub const PRO_LOOKALIKE_EVENTS_HEADER: [u8; 10] = [0xF9, 0x50, 0x19, 0x79, 0x5A, 0x4B, 0x00, 0x75, 0x00, 0xE1];
 
 /// Files of sizes around the boundaries the whole-archive ciphers work in, compressible and not.
+#[allow(dead_code)]
 pub fn archive_files() -> Vec<(String, Vec<u8>)> {
     let mut files = Vec::new();
     for len in [0, 1, 15, 16, 17, 63, 64, 65, 1000, 4097] {
@@ -308,6 +335,7 @@ pub fn archive_files() -> Vec<(String, Vec<u8>)> {
 }
 
 /// A v8 archive of [`archive_files`] at a Wolf crypt version, keyed with its built-in key.
+#[allow(dead_code)]
 pub fn wolf_archive(crypt_version: u16) -> Vec<u8> {
     let key = key_for(crypt_version).expect("a built-in key").key;
     let mut builder = Builder::new(Generation::V8).key(key).crypt_version(crypt_version);
@@ -319,6 +347,7 @@ pub fn wolf_archive(crypt_version: u16) -> Vec<u8> {
 
 /// The files of a small pre-3.x game: an encrypted map, a plain map, encrypted common events and a
 /// database pair.
+#[allow(dead_code)]
 pub fn game_files() -> Vec<(&'static str, Vec<u8>)> {
     let database = a_database();
     vec![
@@ -337,6 +366,7 @@ pub fn game_files() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 /// [`game_files`] packed into a `Data.wolf`.
+#[allow(dead_code)]
 pub fn packed_game() -> Vec<u8> {
     let key = key_for(0x14B).expect("a built-in key").key;
     let mut builder = Builder::new(Generation::V8).key(key).crypt_version(0x14B);

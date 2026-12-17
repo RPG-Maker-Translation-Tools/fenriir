@@ -40,24 +40,16 @@ impl From<Generation> for FenriirGeneration {
     }
 }
 
-impl From<FenriirGeneration> for Generation {
-    fn from(generation: FenriirGeneration) -> Self {
-        match generation {
-            FenriirGeneration::V5 => Self::V5,
-            FenriirGeneration::V6 => Self::V6,
-            FenriirGeneration::V8 => Self::V8,
-        }
-    }
-}
+/// Indexed by [`FenriirGeneration`] discriminant.
+const GENERATIONS: [Generation; 3] = [Generation::V5, Generation::V6, Generation::V8];
 
 /// Read a generation passed from C, which may be any integer.
-pub(crate) const fn generation_from(value: i32) -> Option<Generation> {
-    match value {
-        0 => Some(Generation::V5),
-        1 => Some(Generation::V6),
-        2 => Some(Generation::V8),
-        _ => None,
-    }
+#[must_use]
+pub fn generation_from(value: i32) -> Option<Generation> {
+    usize::try_from(value)
+        .ok()
+        .and_then(|index| GENERATIONS.get(index))
+        .copied()
 }
 
 /// An opened archive, which owns its bytes, and the key that worked.
@@ -76,7 +68,11 @@ impl FenriirArchive {
 }
 
 /// Read `count` caller-supplied keys out of two parallel arrays.
-pub(crate) unsafe fn extra_keys<'a>(
+///
+/// # Safety
+///
+/// `keys` and `lens` must be null or point to `count` readable entries, each `keys[i]` covering `lens[i]` readable bytes, all alive for `'a`.
+pub unsafe fn extra_keys<'a>(
     keys: *const *const u8,
     lens: *const usize,
     count: usize,
@@ -101,6 +97,21 @@ pub(crate) unsafe fn extra_keys<'a>(
     Some(extra)
 }
 
+/// The archive bytes and candidate keys of the `fenriir_archive_open*` family and `fenriir_detect`.
+unsafe fn open_args<'a>(
+    bytes: *const u8,
+    len: usize,
+    extra_keys_ptr: *const *const u8,
+    extra_key_lens: *const usize,
+    extra_key_count: usize,
+    error: *mut FenriirError,
+) -> Option<(&'a [u8], Vec<&'a [u8]>)> {
+    // SAFETY: the caller of each entry point makes the promises `input` and `extra_keys` state.
+    let input = unsafe { input(bytes, len, error) }?;
+    let extra = unsafe { extra_keys(extra_keys_ptr, extra_key_lens, extra_key_count, error) }?;
+    Some((input, extra))
+}
+
 /// Open an archive, working out its key.
 ///
 /// `extra_keys` / `extra_key_lens` are `extra_key_count` candidate keys tried alongside the
@@ -108,12 +119,6 @@ pub(crate) unsafe fn extra_keys<'a>(
 /// may be null when the count is 0. The input is copied.
 ///
 /// Returns null on failure.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_archive_open(
     bytes: *const u8,
@@ -123,14 +128,21 @@ pub unsafe extern "C" fn fenriir_archive_open(
     extra_key_count: usize,
     error: *mut FenriirError,
 ) -> *mut FenriirArchive {
-    let Some(input) = (unsafe { input(bytes, len, error) }) else {
-        return ptr::null_mut();
-    };
-    let Some(extra) = (unsafe { extra_keys(extra_keys_ptr, extra_key_lens, extra_key_count, error) }) else {
+    let Some((input, extra)) =
+        (unsafe { open_args(bytes, len, extra_keys_ptr, extra_key_lens, extra_key_count, error) })
+    else {
         return ptr::null_mut();
     };
 
-    match detect::open_owned(input.to_vec(), &extra) {
+    opened(detect::open_owned(input.to_vec(), &extra), error)
+}
+
+/// Box a freshly opened archive, or report why it did not open.
+fn opened(
+    result: Result<(Archive<'static>, Detected<'_>), fenriir_core::error::DxaError>,
+    error: *mut FenriirError,
+) -> *mut FenriirArchive {
+    match result {
         Ok((archive, detected)) => {
             succeed(error);
             // A Pro archive opens only under one of the extra keys, so this finds a key.
@@ -140,6 +152,40 @@ pub unsafe extern "C" fn fenriir_archive_open(
     }
 }
 
+/// As [`fenriir_archive_open`], but without copying the input: the archive reads `bytes` in place.
+///
+/// `bytes` must stay valid and unchanged until [`fenriir_archive_free`] of the returned archive. A
+/// builder made by `fenriir_archive_rebuild` owns its data and does not need `bytes`. Use this for
+/// archives of gigabytes, where a copy doubles memory. An archive with Wolf's whole-file cipher
+/// (3.31 and later) is decrypted into a copy of its own, so the copy is not avoided there.
+///
+/// Returns null on failure.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn fenriir_archive_open_borrowed(
+    bytes: *const u8,
+    len: usize,
+    extra_keys_ptr: *const *const u8,
+    extra_key_lens: *const usize,
+    extra_key_count: usize,
+    error: *mut FenriirError,
+) -> *mut FenriirArchive {
+    let Some((input, extra)) =
+        (unsafe { open_args(bytes, len, extra_keys_ptr, extra_key_lens, extra_key_count, error) })
+    else {
+        return ptr::null_mut();
+    };
+
+    // SAFETY: the archive only reads `input`, and the caller promises it outlives the archive, so
+    // extending the borrow to `'static` is never observed.
+    let result = detect::open(input, &extra).map(|(archive, detected)| {
+        (
+            unsafe { core::mem::transmute::<Archive<'_>, Archive<'static>>(archive) },
+            detected,
+        )
+    });
+    opened(result, error)
+}
+
 /// Open an archive with exactly this key, skipping detection.
 ///
 /// As in DxLib, the key string ends at its first NUL and at 63 bytes, but a Wolf Pro key's bytes
@@ -147,12 +193,6 @@ pub unsafe extern "C" fn fenriir_archive_open(
 /// four-byte Pro key. The input is copied.
 ///
 /// Returns null on failure.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_archive_open_with_key(
     bytes: *const u8,
@@ -178,12 +218,6 @@ pub unsafe extern "C" fn fenriir_archive_open_with_key(
 }
 
 /// Free an archive opened by [`fenriir_archive_open`]. Null is accepted and ignored.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_archive_free(archive: *mut FenriirArchive) {
     if !archive.is_null() {
@@ -209,12 +243,6 @@ pub struct FenriirArchiveInfo {
 }
 
 /// Fill `out` with an archive's header facts. Returns false for a null archive or `out`.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_archive_info(archive: *const FenriirArchive, out: *mut FenriirArchiveInfo) -> bool {
     // SAFETY: the caller promises a valid pointer or null, which `as_ref` handles.
@@ -241,12 +269,6 @@ pub unsafe extern "C" fn fenriir_archive_info(archive: *const FenriirArchive, ou
 }
 
 /// How many files the archive holds. Zero for a null pointer.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_archive_entry_count(archive: *const FenriirArchive) -> usize {
     // SAFETY: as `fenriir_archive_info`.
@@ -258,12 +280,6 @@ pub unsafe extern "C" fn fenriir_archive_entry_count(archive: *const FenriirArch
 ///
 /// The pointer borrows from the archive and is invalidated by [`fenriir_archive_free`]. Returns
 /// null for a bad index.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_archive_entry_name(
     archive: *const FenriirArchive,
@@ -278,12 +294,6 @@ pub unsafe extern "C" fn fenriir_archive_entry_name(
 }
 
 /// One entry's size once decompressed. Zero for a bad index.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_archive_entry_size(archive: *const FenriirArchive, index: usize) -> u64 {
     // SAFETY: as `fenriir_archive_info`.
@@ -316,12 +326,6 @@ pub struct FenriirEntryInfo {
 
 /// Fill `out` with one entry's file-table record. Returns false for a bad index or a null
 /// argument.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_archive_entry_info(
     archive: *const FenriirArchive,
@@ -357,12 +361,6 @@ pub unsafe extern "C" fn fenriir_archive_entry_info(
 }
 
 /// The key the archive was opened with, borrowed from it. Null for a null archive.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_archive_key(archive: *const FenriirArchive, out_len: *mut usize) -> *const u8 {
     // SAFETY: as `fenriir_archive_info`.
@@ -372,54 +370,52 @@ pub unsafe extern "C" fn fenriir_archive_key(archive: *const FenriirArchive, out
     lend(&archive.key, out_len)
 }
 
+/// Read one entry; `raw` keeps the anti-extraction notice [`fenriir_archive_read`] strips.
+unsafe fn read_entry(
+    archive: *const FenriirArchive,
+    index: usize,
+    raw: bool,
+    error: *mut FenriirError,
+) -> FenriirBuffer {
+    // SAFETY: as `fenriir_archive_info`.
+    let Some(archive) = (unsafe { archive.as_ref() }) else {
+        return fail(error, FenriirError::NullArgument, FenriirBuffer::empty());
+    };
+    let Some(entry) = archive.inner.entries().get(index) else {
+        return fail(error, FenriirError::OutOfRange, FenriirBuffer::empty());
+    };
+
+    buffer_result(
+        error,
+        if raw {
+            archive.inner.read_raw(entry)
+        } else {
+            archive.inner.read(entry)
+        },
+    )
+}
+
 /// Read one file out of the archive, decompressing and decrypting it.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_archive_read(
     archive: *const FenriirArchive,
     index: usize,
     error: *mut FenriirError,
 ) -> FenriirBuffer {
-    // SAFETY: as `fenriir_archive_info`.
-    let Some(archive) = (unsafe { archive.as_ref() }) else {
-        return fail(error, FenriirError::NullArgument, FenriirBuffer::empty());
-    };
-    let Some(entry) = archive.inner.entries().get(index) else {
-        return fail(error, FenriirError::OutOfRange, FenriirBuffer::empty());
-    };
-
-    buffer_result(error, archive.inner.read(entry))
+    unsafe { read_entry(archive, index, false, error) }
 }
 
 /// Read one file exactly as the archive stores it - decrypted and decompressed, but keeping Wolf's
 /// anti-extraction notice, which [`fenriir_archive_read`] strips from `Game.dat` and the databases.
+///
 /// `fenriir_builder_replace` puts the notice back by itself, so a repack does not need this.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_archive_read_raw(
     archive: *const FenriirArchive,
     index: usize,
     error: *mut FenriirError,
 ) -> FenriirBuffer {
-    // SAFETY: as `fenriir_archive_info`.
-    let Some(archive) = (unsafe { archive.as_ref() }) else {
-        return fail(error, FenriirError::NullArgument, FenriirBuffer::empty());
-    };
-    let Some(entry) = archive.inner.entries().get(index) else {
-        return fail(error, FenriirError::OutOfRange, FenriirBuffer::empty());
-    };
-
-    buffer_result(error, archive.inner.read_raw(entry))
+    unsafe { read_entry(archive, index, true, error) }
 }
 
 /// Turn an opened archive back into a builder that repacks it: same tables in the same order,
@@ -427,12 +423,6 @@ pub unsafe extern "C" fn fenriir_archive_read_raw(
 ///
 /// Returns null on failure. The builder is consumed by
 /// `fenriir_builder_finish`.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_archive_rebuild(
     archive: *const FenriirArchive,
@@ -479,12 +469,6 @@ pub struct FenriirDetected {
 /// Work out which key an archive needs, without opening it fully.
 ///
 /// Takes the same extra keys as [`fenriir_archive_open`]. Fills `out` and returns true on success.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_detect(
     bytes: *const u8,
@@ -495,10 +479,9 @@ pub unsafe extern "C" fn fenriir_detect(
     out: *mut FenriirDetected,
     error: *mut FenriirError,
 ) -> bool {
-    let Some(input) = (unsafe { input(bytes, len, error) }) else {
-        return false;
-    };
-    let Some(extra) = (unsafe { extra_keys(extra_keys_ptr, extra_key_lens, extra_key_count, error) }) else {
+    let Some((input, extra)) =
+        (unsafe { open_args(bytes, len, extra_keys_ptr, extra_key_lens, extra_key_count, error) })
+    else {
         return false;
     };
     if out.is_null() {
@@ -532,12 +515,6 @@ pub unsafe extern "C" fn fenriir_detect(
 
 /// Read the crypt version a v8 archive declares, without needing a key. Only v8 stores its header
 /// in the clear, so this fails for older archives. Returns true and fills `out` on success.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_detect_crypt_version(
     bytes: *const u8,
@@ -597,12 +574,6 @@ pub extern "C" fn fenriir_known_key_count() -> usize {
 }
 
 /// Fill `out` with built-in key number `index`. Returns false for a bad index or null `out`.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_known_key(index: usize, out: *mut FenriirKnownKey) -> bool {
     match KNOWN_KEYS.get(index) {
@@ -615,12 +586,6 @@ pub unsafe extern "C" fn fenriir_known_key(index: usize, out: *mut FenriirKnownK
 }
 
 /// Fill `out` with the built-in key for a non-zero crypt version. Returns false when there is none.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_key_for(crypt_version: u16, out: *mut FenriirKnownKey) -> bool {
     match detect::key_for(crypt_version) {

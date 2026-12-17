@@ -2,11 +2,18 @@
 name = "fenriir-fuzz"
 version = "0.0.0"
 publish = false
-edition = "2024"
+edition.workspace = true
 
 [[bin]]
 name = "archive"
 path = "fuzz_targets/archive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "game"
+path = "fuzz_targets/game.rs"
 test = false
 doc = false
 bench = false

@@ -97,6 +97,8 @@ fn single_files(data: &[u8]) {
     if let Ok(decoded) = Decoded::load(data, FileType::TileSetData, None) {
         reencode_round_trip(&decoded, FileType::TileSetData, None);
     }
+    // The Wolf 2.x reading a non-Pro game's tileset falls back to.
+    let _ = Decoded::load_legacy(data, FileType::TileSetData);
 }
 
 /// A database is two files: the input is `.dat`, `.project`, then the `u16` length of the `.dat`.

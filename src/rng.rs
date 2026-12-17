@@ -94,6 +94,7 @@ impl Mt19937 {
     }
 
     /// The next 32-bit output.
+    #[allow(clippy::should_implement_trait)]
     pub fn next(&mut self) -> u32 {
         if self.index >= Self::N {
             self.twist();

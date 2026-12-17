@@ -16,14 +16,6 @@ Rename the first map event and repack the archive.
 node wasm/examples/basic.mjs Data.wolf edited.wolf
 ```
 
-## [`primitives.mjs`](primitives.mjs)
-
-Generate three seed bytes with Wolf's MSVC generator and round-trip a Wolf 2.x payload. Verify an LZSS and Huffman round trip with Wolf's SHA-512 and check the LZ4 output bound.
-
-```sh
-node wasm/examples/primitives.mjs
-```
-
 ## [`unpack.mjs`](unpack.mjs)
 
 Extract an archive.

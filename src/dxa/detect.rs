@@ -204,6 +204,9 @@ pub fn key_for(crypt_version: u16) -> Option<&'static KnownKey> {
 /// treated as fatal: every candidate below still needs a chance to decrypt the header itself
 /// (which is exactly what [`Archive::open`] already does via `parse_head`) before giving up.
 ///
+/// A built-in key reached through the declared crypt version is **not** tried on the archive, so it may still not
+/// open it (a game with its own key under a stock version); use [`open`] to be sure.
+///
 /// # Errors
 ///
 /// [`DxaError::Undecryptable`] when no candidate works.
@@ -257,7 +260,9 @@ pub(crate) fn trial<'a, 'k>(
 /// `extra` is an [`DxaError::Undecryptable`] here; derive its key first.
 pub fn open<'a, 'k>(data: &'a [u8], extra: &'k [&'k [u8]]) -> Result<(Archive<'a>, Detected<'k>), DxaError> {
     let (detected, archive) = trial(data, extra)?;
-    let archive = if let Some(archive) = archive { archive } else {
+    let archive = if let Some(archive) = archive {
+        archive
+    } else {
         let key = detected.key().ok_or(DxaError::Undecryptable {
             what: "Wolf Pro archive: derive its key with crypt::dxarckey first",
         })?;
@@ -269,6 +274,10 @@ pub fn open<'a, 'k>(data: &'a [u8], extra: &'k [&'k [u8]]) -> Result<(Archive<'a
 
 /// [`open`] for an archive that keeps its bytes. A whole-file cipher is undone in the buffer
 /// itself where the key is known from the header, so nothing is copied.
+///
+/// When one of `extra` opens
+/// the archive instead, [`open`] has to try it on a borrow, and a whole-file cipher then costs one
+/// copy beside the original until this returns.
 ///
 /// # Errors
 ///

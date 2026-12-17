@@ -29,8 +29,6 @@ fn assert_same(what: &str, want: &[u8], got: &[u8]) {
     );
 }
 
-
-
 #[test]
 fn v2_0_encrypt_is_the_inverse() {
     const SEEDS: [[u8; 3]; 3] = [[1, 2, 3], [0x11, 0x22, 0x33], [0, 0, 0]];
@@ -45,8 +43,6 @@ fn v2_0_encrypt_is_the_inverse() {
         assert_same(&format!("v2_0 seeds {seeds:?}"), &want, &data);
     }
 }
-
-
 
 #[test]
 fn v3_3_encrypt_is_the_inverse() {
@@ -70,8 +66,6 @@ fn v3_3_encrypt_is_the_inverse() {
         assert_same(&format!("v3_3 seed {seed}"), &want, &data);
     }
 }
-
-
 
 #[test]
 fn v3_5_encrypt_is_the_inverse() {
@@ -97,8 +91,6 @@ fn v3_5_encrypt_is_the_inverse() {
         assert_same(&format!("v3_5 {kind:?}"), &want, &data);
     }
 }
-
-
 
 #[test]
 fn lz4_matches_reference() {

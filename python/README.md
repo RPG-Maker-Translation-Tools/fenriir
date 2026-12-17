@@ -38,20 +38,13 @@ Models are slotted dataclasses with ordinary mutable lists. A parsed model owns 
 - Strings in game files are bytes. Decode them explicitly using the game's encoding. Save `Text16` and `Text32` expose both `.raw` and `.text`. Setting `.text` adds the trailing zero.
 - After changing the length of strings in Game.dat, call `record.fix_up(decoded.was_encrypted)` before `record.dump(decoded.was_encrypted)`.
 - Load a database and project separately. Pass `dat.proj_key` when loading the project. Use `dat.parse(project)`, then encode each output with its original handle using `dump_dat(dat.was_encrypted)` and `dump_project()`.
-- `DataFile.from_decoded(decoded)` exposes the payload, prefix and ordered encoding steps for low-level edits. An empty list means plain encoding. `Cursor` and `Sink` support individual fields. Use `bytes(sink)` to obtain the written data.
+- `DataFile.from_decoded(decoded)` exposes the payload, prefix and ordered encoding steps for low-level edits. An empty list means plain encoding.
 - Use `fenriir.rpg.to_json(model)` and `from_json(type(model), text)` for Serde-compatible records. JSON follows the Rust representation of bytes as UTF-8 strings or numeric arrays. `rpg.command.command_info` returns the core's command listing as JSON.
-- Rust functions that mutate byte buffers return the updated buffers in argument order, followed by any result values. A single output is returned directly. For example, `data, round_key = aes.ctr_xcrypt(data, round_key)`. Stateful RNG and cipher objects advance in place. Create a fresh ChaCha20 cipher to repeat the same keystream.
 - Domain failures raise subclasses of `fenriir.error.FenriirError` with `.kind` and variant-specific fields. `GameError` also carries a path and chains the source exception. Argument and index errors use Python's built-in exceptions.
 
 ### Open protected files
 
 [Derive a Pro key](examples/pro.py) from a carrier or [decode WolfX assets](examples/wolfx.py) with a game dictionary.
-
-### Work with individual blocks
-
-The [primitives example](examples/primitives.py) applies LZSS before Huffman coding and reverses the order when decoding. For a complete archive entry, use the archive reader instead.
-
-See the [typed native signatures](fenriir/_native.pyi) and [editable records](fenriir/_models.py).
 
 ## License
 

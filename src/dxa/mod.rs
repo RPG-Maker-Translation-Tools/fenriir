@@ -34,6 +34,7 @@ use crate::{
     },
     error::DxaError,
     rng::XorShift32,
+    rpg::coder::MAX_DECODED_SIZE,
 };
 use alloc::{borrow::Cow, boxed::Box, vec, vec::Vec};
 use header::{Directory, FileHead, Generation, Head, Name};
@@ -62,6 +63,12 @@ const LEGACY_KEY: [u8; key::KEY_BYTES_V5] = [0xFF; key::KEY_BYTES_V5];
 const MAX_DEPTH: usize = 256;
 /// The longest path an entry may have.
 const MAX_PATH: usize = 4096;
+/// The most bytes all paths of an archive may take together. Many records can share one long name, so a few KB of
+/// compressed tables could otherwise ask for gigabytes of paths.
+const MAX_PATH_BYTES: usize = 64 << 20;
+/// The largest file that is LZ-compressed, or decompressed: a few bytes of stream can declare
+/// gigabytes. An LZ stream records its lengths in 32 bits, and half that leaves room for expansion.
+const MAX_LZ_FILE: u64 = (u32::MAX / 2) as u64;
 
 /// Which cipher stands between the archive's bytes and its contents.
 ///
@@ -596,6 +603,12 @@ impl<'a> Archive<'a> {
         cipher.apply(&mut packed, position, file_key);
 
         let lz = huffman::decode(&packed)?;
+        // Both sizes come from the file, so the cap is what bounds the allocation.
+        if head.head_size > MAX_DECODED_SIZE as u64 || lzss::decoded_size(&lz)? as u64 != head.head_size {
+            return Err(DxaError::Corrupt {
+                what: "header block size",
+            });
+        }
         lzss::decode(&lz)
     }
 
@@ -623,6 +636,7 @@ impl<'a> Archive<'a> {
         // Each file-table record belongs to one directory, so a corrupt table that points a
         // directory at itself runs out of records.
         let mut budget = files.len() / entry_size;
+        let mut path_bytes = 0usize;
 
         while let Some((dir_at, depth, prefix)) = stack.pop() {
             let dir = Directory::parse(dirs, dir_at, generation)?;
@@ -671,6 +685,12 @@ impl<'a> Archive<'a> {
                 path.extend_from_slice(name.original);
                 if path.len() > MAX_PATH {
                     return Err(DxaError::Corrupt { what: "path too long" });
+                }
+                path_bytes += path.len();
+                if path_bytes > MAX_PATH_BYTES {
+                    return Err(DxaError::Corrupt {
+                        what: "paths too long in total",
+                    });
                 }
 
                 if entry.is_directory() {
@@ -805,6 +825,17 @@ impl<'a> Archive<'a> {
         let out = if let Some(lz_size) = entry.head.press_data_size {
             let lz_size = usize::try_from(lz_size).map_err(|_| DxaError::Corrupt { what: "LZ size" })?;
             let lz = self.read_maybe_huffman(entry, at, lz_size)?;
+            if entry.head.data_size > MAX_LZ_FILE {
+                return Err(DxaError::Corrupt {
+                    what: "compressed file too large",
+                });
+            }
+            // Checked before decoding, so a stream cannot allocate more than its entry declares.
+            if lzss::decoded_size(&lz)? != size {
+                return Err(DxaError::Corrupt {
+                    what: "file decoded to the wrong length",
+                });
+            }
             lzss::decode(&lz)?
         } else {
             self.read_maybe_huffman(entry, at, size)?

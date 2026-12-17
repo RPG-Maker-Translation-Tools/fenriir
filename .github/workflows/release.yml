@@ -18,6 +18,7 @@ jobs:
       github.event.workflow_run.head_branch == github.event.repository.default_branch &&
       startsWith(github.event.workflow_run.head_commit.message, 'Release v')
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     permissions:
       contents: write
       actions: read
@@ -38,8 +39,13 @@ jobs:
         run: |
           VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
           SUBJECT=${MESSAGE%%$'\n'*}
+          [[ "$SUBJECT" =~ ^Release\ v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Expected Release vX.Y.Z as the commit subject'; exit 1; }
           [[ "$SUBJECT" == "Release v$VERSION" ]] || { echo "Expected release subject Release v$VERSION"; exit 1; }
           TAG="v$VERSION"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            echo "$TAG is already released"
+            exit 0
+          fi
           cat > notes.md <<'EOF'
           Prebuilt libraries are attached. Start with the README of the part you use:
 
@@ -58,20 +64,18 @@ jobs:
           | `*cp310-abi3-win_amd64.whl` | Standard CPython 3.10+, Windows x86-64 |
           | `*cp310-abi3-manylinux_2_28_x86_64.whl` | Standard CPython 3.10+, Linux x86-64, glibc 2.28+ |
           | `*cp310-abi3-musllinux_1_2_x86_64.whl` | Standard CPython 3.10+, Linux x86-64, musl 1.2+ |
+          | `fenriir-*.tar.gz` | Python source distribution |
 
-          Each package includes LICENSE.md. SHA256SUMS.txt lists the SHA-256 of each package. All changes: [CHANGELOG.md](https://github.com/@REPO@/blob/@TAG@/CHANGELOG.md)
+          Each package includes LICENSE.md and the MIT notices of UberWolf and WolfSave. SHA256SUMS.txt lists the SHA-256 of each package. All changes: [CHANGELOG.md](https://github.com/@REPO@/blob/@TAG@/CHANGELOG.md)
           EOF
           sed -i "s|@REPO@|$GH_REPO|g; s|@TAG@|$TAG|g" notes.md
           gh run download "$RUN_ID" --pattern 'dist-*' --dir dist
           mkdir assets
           find dist -name '*.tar.gz' -exec mv -t assets {} +
           archives=(assets/*.tar.gz)
-          [[ "${#archives[@]}" -eq 5 && -f "${archives[0]}" ]]
+          [[ "${#archives[@]}" -eq 6 && -f "${archives[0]}" ]]
           wheels=(dist/dist-python-*/*.whl)
-          [[ "${#wheels[@]}" -eq 3 ]]
-          prefix="fenriir-$VERSION-cp310-abi3"
-          cp "dist/dist-python-windows-2025/$prefix-win_amd64.whl" \
-             "dist/dist-python-ubuntu-24.04/$prefix-manylinux_2_28_x86_64.whl" \
-             "dist/dist-python-x86_64-unknown-linux-musl/$prefix-musllinux_1_2_x86_64.whl" assets/
-          (cd assets && sha256sum *.tar.gz *.whl > SHA256SUMS.txt)
+          [[ "${#wheels[@]}" -eq 3 && -f "${wheels[0]}" ]]
+          cp "${wheels[@]}" assets/
+          (cd assets && sha256sum -- * > SHA256SUMS.txt)
           gh release create "$TAG" --target "$SHA" --notes-file notes.md assets/*

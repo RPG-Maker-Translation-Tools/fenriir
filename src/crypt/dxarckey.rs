@@ -230,6 +230,7 @@ pub struct ProKey {
 impl ProKey {
     /// Split a [`KeyBuf`] produced by [`v2::calc_key`] at its embedded NUL.
     #[must_use]
+    #[allow(clippy::option_if_let_else)]
     pub fn split(buf: &KeyBuf) -> Self {
         let bytes = buf.as_slice();
         match bytes.iter().position(|b| *b == 0) {

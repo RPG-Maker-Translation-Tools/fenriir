@@ -53,6 +53,44 @@ unsafe impl GlobalAlloc for HostAllocator {
         core::ptr::null_mut()
     }
 
+    // Without a host allocator these go straight to `System`, so zeroed tables come lazily from the OS and growing
+    // a large buffer can extend it in place instead of copying. With one, the defaults (allocate, fill or copy,
+    // free) are all the callbacks allow.
+    #[cfg(feature = "std")]
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: Registration is complete before any allocator use.
+        if unsafe { CALLBACKS.0 }.is_none() {
+            // SAFETY: The caller upholds `GlobalAlloc`'s contract for `layout`.
+            return unsafe { System.alloc_zeroed(layout) };
+        }
+        // SAFETY: As `alloc`; `alloc` returns `layout.size()` writable bytes when non-null.
+        let block = unsafe { self.alloc(layout) };
+        if !block.is_null() {
+            unsafe { block.write_bytes(0, layout.size()) };
+        }
+        block
+    }
+
+    #[cfg(feature = "std")]
+    unsafe fn realloc(&self, block: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: Registration is complete before any allocator use.
+        if unsafe { CALLBACKS.0 }.is_none() {
+            // SAFETY: Without registration `block` came from `System`, and the caller upholds the contract.
+            return unsafe { System.realloc(block, layout, new_size) };
+        }
+        // SAFETY: The caller guarantees `new_size` is non-zero and valid for `layout.align()`.
+        let new_layout = unsafe { Layout::from_size_align_unchecked(new_size, layout.align()) };
+        let new_block = unsafe { self.alloc(new_layout) };
+        if !new_block.is_null() {
+            // SAFETY: Both blocks are live and distinct, and the copy fits the smaller of the two sizes.
+            unsafe {
+                core::ptr::copy_nonoverlapping(block, new_block, layout.size().min(new_size));
+                self.dealloc(block, layout);
+            }
+        }
+        new_block
+    }
+
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         // SAFETY: The callback pair cannot change while allocations are live.
         let free = unsafe { CALLBACKS.1 };

@@ -36,8 +36,6 @@ unsafe fn payload(decoded: *const FenriirDecoded) -> Vec<u8> {
     unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec()
 }
 
-
-
 #[test]
 fn an_old_encrypted_map_round_trips_through_json_to_its_original_bytes() {
     let decoded_bytes = a_map(true).dump();
@@ -275,8 +273,6 @@ fn the_stateless_decode_and_project_key_match_the_handle() {
     }
 }
 
-
-
 #[test]
 fn commands_are_described_with_their_text_and_location() {
     let raw = a_map_with(
@@ -336,8 +332,6 @@ fn command_kinds_have_names() {
         }
     }
 }
-
-
 
 #[test]
 fn an_archive_repacks_to_itself_through_the_c_api_at_every_crypt_version() {
@@ -620,8 +614,6 @@ fn finishing_a_builder_consumes_it() {
         assert_eq!(error, FenriirError::Ok);
     }
 }
-
-
 
 #[test]
 fn detection_reports_the_key_and_the_crypt_version() {
@@ -1252,8 +1244,6 @@ fn wolf_error_codes_map_decrypt_bad_magic_truncated_trailing_and_malformed() {
         assert_eq!(error, FenriirError::WolfMalformed);
     }
 }
-
-
 
 #[test]
 fn a_save_round_trips_through_json_to_its_original_bytes() {

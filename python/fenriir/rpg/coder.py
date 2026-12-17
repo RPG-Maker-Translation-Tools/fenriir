@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from fenriir._models import (
+    FileKind,
     FileType,
     Magic,
     Step,
@@ -10,15 +11,14 @@ from fenriir._models import (
     StepV3_3,
     StepV3_5,
 )
-from fenriir._native import Cursor, Decoded, Sink
+from fenriir._native import Decoded
 
 __all__ = [
-    "Cursor",
     "Decoded",
     "Encoding",
+    "FileKind",
     "FileType",
     "Magic",
-    "Sink",
     "Step",
     "StepLz4",
     "StepProjectXor",

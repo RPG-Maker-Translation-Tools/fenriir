@@ -1,5 +1,4 @@
-//! Drives the C API the way a C caller does. The raw input is tried as an archive, as every data file type, as JSON
-//! and as a compressed stream.
+//! Drives the C API the way a C caller does. The raw input is tried as an archive, as every data file type and as JSON.
 
 use core::slice;
 use fenriir_capi::*;
@@ -22,6 +21,7 @@ fn take(buffer: FenriirBuffer) {
     unsafe { fenriir_buffer_free(buffer) };
 }
 
+#[allow(clippy::similar_names, clippy::too_many_lines)]
 fn run(data: &[u8]) {
     let (bytes, len) = (data.as_ptr(), data.len());
     let mut error = FenriirError::Ok;
@@ -46,6 +46,13 @@ fn run(data: &[u8]) {
                 let mut payload_len = 0;
                 let payload = fenriir_decoded_payload(decoded, &raw mut payload_len);
                 take(fenriir_decoded_encode(decoded, payload, payload_len, &raw mut error));
+                // A payload of another length: accepted or refused, never a crash.
+                take(fenriir_decoded_encode(
+                    decoded,
+                    payload,
+                    payload_len / 2,
+                    &raw mut error,
+                ));
                 take(fenriir_decoded_to_json(decoded, &raw mut error));
                 take(fenriir_commands_json(decoded, &raw mut error));
                 fenriir_decoded_free(decoded);
@@ -129,13 +136,16 @@ fn run(data: &[u8]) {
         if !cracked.is_null() {
             fenriir_cracked_free(cracked);
         }
-
-        take(fenriir_lzss_decode(bytes, len, &raw mut error));
-        take(fenriir_huffman_decode(bytes, len, &raw mut error));
     }
 }
 
+/// Only the FFI surface: lookups, out-of-range indices, reads and the builder setters. What an archive holds is
+/// checked by the `archive` target.
 unsafe fn archive(data: &[u8]) {
+    /// Bounds the work a single input can cost.
+    const MAX_ENTRIES: usize = 16;
+    const MAX_TOTAL: u64 = 1 << 20;
+
     let key_pointers = KEYS.map(<[u8]>::as_ptr);
     let key_lens = KEYS.map(<[u8]>::len);
     let mut error = FenriirError::Ok;
@@ -153,12 +163,10 @@ unsafe fn archive(data: &[u8]) {
         if archive.is_null() {
             return;
         }
-        const MAX_SIZE: u64 = 1 << 22;
-        const MAX_TOTAL: u64 = 8 << 20;
         let count = fenriir_archive_entry_count(archive);
-        let mut small = count <= 256;
+        let mut small = count <= MAX_ENTRIES;
         let mut total_size = 0u64;
-        for index in 0..count.min(256) {
+        for index in 0..count.min(MAX_ENTRIES) {
             let mut name_len = 0;
             let name = fenriir_archive_entry_name(archive, index, &raw mut name_len);
             if !name.is_null() {
@@ -166,16 +174,54 @@ unsafe fn archive(data: &[u8]) {
             }
             let size = fenriir_archive_entry_size(archive, index);
             total_size = total_size.saturating_add(size);
-            if size > MAX_SIZE || total_size > MAX_TOTAL {
+            if total_size > MAX_TOTAL {
                 small = false;
-                continue;
+                break;
             }
             take(fenriir_archive_read(archive, index, &raw mut error));
             take(fenriir_archive_read_raw(archive, index, &raw mut error));
         }
+        // One past the end is an error, not a read.
+        take(fenriir_archive_read(archive, count, &raw mut error));
+        assert_eq!(error, FenriirError::OutOfRange);
+        assert!(fenriir_archive_entry_name(archive, count, core::ptr::null_mut()).is_null());
+
         if small {
             let builder = fenriir_archive_rebuild(archive, &raw mut error);
             if !builder.is_null() {
+                let option_byte = data.last().copied().unwrap_or(0);
+                let mut options = core::mem::MaybeUninit::<FenriirEncodeOptions>::uninit();
+                if fenriir_builder_get_options(builder, options.as_mut_ptr()) {
+                    let mut options = options.assume_init();
+                    options.press = option_byte & 1 != 0;
+                    options.max_press = option_byte & 2 != 0;
+                    options.always_huffman = option_byte & 4 != 0;
+                    fenriir_builder_set_options(builder, &raw const options);
+                }
+                // Every crypt version the format has: none, ChaCha20, and each of Wolf's own layers.
+                const CRYPT_VERSIONS: [u16; 9] = [0, 0x64, 0xC8, 0x12C, 0x14B, 0x15E, 1000, 1010, 1020];
+                fenriir_builder_set_crypt_version(builder, CRYPT_VERSIONS[usize::from(option_byte >> 4) % 9]);
+                // Entry names are bytes; the first half of the input names the new file, the rest fills it.
+                let (path, content) = data.split_at(data.len().min(64) / 2);
+                let _ = fenriir_builder_insert(
+                    builder,
+                    path.as_ptr(),
+                    path.len(),
+                    content.as_ptr(),
+                    content.len().min(4096),
+                    &raw mut error,
+                );
+                let _ =
+                    fenriir_builder_replace(builder, path.as_ptr(), path.len(), core::ptr::null(), 0, &raw mut error);
+                let times = [0u64; 3];
+                let _ = fenriir_builder_set_entry_meta(
+                    builder,
+                    path.as_ptr(),
+                    path.len(),
+                    0,
+                    times.as_ptr(),
+                    &raw mut error,
+                );
                 // Consumes the builder.
                 take(fenriir_builder_finish(builder, &raw mut error));
             }

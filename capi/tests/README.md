@@ -12,7 +12,6 @@ cargo test -p fenriir-capi --all-features
 | [`roundtrip.rs`](roundtrip.rs) | Archive to JSON and back to the same bytes. |
 | [`real_game.rs`](real_game.rs) | The round trip over real games named by `FENRIIR_TEST_GAME`, skipped without it. |
 | [`game.rs`](game.rs) | A game folder: opening, reading, extracting, Wolf Pro. |
-| [`primitives.rs`](primitives.rs) | Codecs, key derivation, generators and Wolf's ciphers. |
 | [`pro_wolfx.rs`](pro_wolfx.rs) | Wolf Pro and `.wolfx`, matching the library. No real Pro files are bundled. |
 | [`error_codes.rs`](error_codes.rs) | Error codes are dense and all named. |
 

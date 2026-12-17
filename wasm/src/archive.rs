@@ -100,14 +100,14 @@ impl Archive {
     /// an archive whose key is not one of the known ones. A Wolf Pro game's key is derived from a
     /// carrier file in its data folder: `proDxarcKey` recovers it.
     #[wasm_bindgen(constructor)]
-    pub fn new(bytes: Vec<u8>, extra_keys: Option<ExtraKeysParam>) -> Result<Archive> {
+    pub fn new(bytes: Vec<u8>, extra_keys: Option<ExtraKeysParam>) -> Result<Self> {
         let extra_owned = byte_arrays(extra_keys)?;
 
         let extra: Vec<&[u8]> = extra_owned.iter().map(Vec::as_slice).collect();
         let (inner, detected) = detect::open_owned(bytes, &extra)?;
 
         // A Pro archive opens only under one of the extra keys, so this finds a key.
-        Ok(Archive {
+        Ok(Self {
             inner,
             key: detected.key().unwrap_or_default().to_vec(),
             key_name: match detected {
@@ -123,8 +123,8 @@ impl Archive {
     /// bytes past that NUL are still read: pass the key string, then - when it has one - a NUL and
     /// its four-byte Pro key.
     #[wasm_bindgen(js_name = withKey)]
-    pub fn with_key(bytes: Vec<u8>, key: &[u8]) -> Result<Archive> {
-        Ok(Archive {
+    pub fn with_key(bytes: Vec<u8>, key: &[u8]) -> Result<Self> {
+        Ok(Self {
             inner: DxaArchive::open_owned(bytes, key)?,
             key: key.to_vec(),
             key_name: None,
@@ -220,8 +220,6 @@ impl Archive {
         Ok(Builder::from_dxa(self.inner.rebuild()?))
     }
 }
-
-
 
 fn known_key_object(known: &KnownKey) -> JsValue {
     object([

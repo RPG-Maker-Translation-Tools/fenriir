@@ -115,6 +115,19 @@ impl DataFiles {
         }
         Ok(list.into_any().unbind())
     }
+    fn wolfx_dictionary(&self, py: Python<'_>) -> PyResult<Object> {
+        py.detach(|| self.0.wolfx_dictionary()).checked()?.put(py)
+    }
+    /// Decode file number `index` of [`Self::raw`], pairing a `.project` with its `.dat` and applying the tileset rule.
+    fn decode(&self, py: Python<'_>, index: usize) -> PyResult<Decoded> {
+        if index >= self.0.raw().len() {
+            return Err(PyIndexError::new_err("file index"));
+        }
+        Ok(Decoded(
+            py.detach(|| game::decode_file(self.0.raw(), index).map(rpg::coder::Decoded::into_owned))
+                .checked()?,
+        ))
+    }
     fn decode_all(&self, py: Python<'_>) -> PyResult<Vec<Object>> {
         let class = class!(py, DecodedFile);
         py.detach(|| self.0.decode_all())
@@ -132,16 +145,6 @@ impl DataFiles {
             })
             .collect()
     }
-}
-fn input_entries(items: &Arg<'_>) -> PyResult<Vec<(String, FileType, Object)>> {
-    let py = items.py();
-    items
-        .try_iter()?
-        .map(|item| {
-            let (name, kind, data) = item?.extract::<(String, Object, Object)>()?;
-            Ok((name, FileType::get(kind.bind(py))?, data))
-        })
-        .collect()
 }
 #[pyfunction]
 pub fn project_name(dat_name: &str) -> String {
@@ -165,11 +168,10 @@ pub fn is_carrier(path: PathBuf) -> bool {
 }
 #[pyfunction]
 pub fn project_index(files: &Arg<'_>, dat_name: &str) -> PyResult<Option<usize>> {
-    let wanted = game::project_name(dat_name);
     let py = files.py();
     for (index, item) in files.try_iter()?.enumerate() {
         let (name, kind, _) = item?.extract::<(String, Object, Object)>()?;
-        if FileType::get(kind.bind(py))? == FileType::Project && name.eq_ignore_ascii_case(&wanted) {
+        if game::is_project_for(&name, FileType::get(kind.bind(py))?, dat_name) {
             return Ok(Some(index));
         }
     }
@@ -179,74 +181,12 @@ pub fn project_index(files: &Arg<'_>, dat_name: &str) -> PyResult<Option<usize>>
 pub fn project_key_for(py: Python<'_>, files: &Arg<'_>, project: &str) -> PyResult<Option<u16>> {
     for item in files.try_iter()? {
         let (name, kind, raw) = item?.extract::<(String, Object, Object)>()?;
-        if FileType::get(kind.bind(py))? == FileType::DataBase
-            && game::project_name(&name).eq_ignore_ascii_case(project)
-        {
+        if game::is_dat_of(&name, FileType::get(kind.bind(py))?, project) {
             let data: Vec<u8> = raw.bind(py).extract()?;
-            return Ok(py.detach(|| {
-                rpg::coder::Decoded::load(&data, FileType::DataBase, None)
-                    .ok()
-                    .and_then(|decoded| decoded.proj_key())
-            }));
+            return Ok(py.detach(|| game::dat_project_key(&data)));
         }
     }
     Ok(None)
-}
-#[pyfunction]
-pub fn decode_file(py: Python<'_>, files: &Arg<'_>, index: usize) -> PyResult<Decoded> {
-    let entries = input_entries(files)?;
-    let (name, file_type, raw) = entries
-        .get(index)
-        .ok_or_else(|| PyIndexError::new_err("file index"))?;
-    let bytes: Vec<u8> = raw.bind(py).extract()?;
-
-    let proj_key = if *file_type == FileType::Project {
-        match entries.iter().find(|(entry_name, kind, _)| {
-            *kind == FileType::DataBase && game::project_name(entry_name).eq_ignore_ascii_case(name)
-        }) {
-            Some((_, _, dat_raw)) => {
-                let dat_bytes: Vec<u8> = dat_raw.bind(py).extract()?;
-                py.detach(|| {
-                    rpg::coder::Decoded::load(&dat_bytes, FileType::DataBase, None)
-                        .ok()
-                        .and_then(|decoded| decoded.proj_key())
-                })
-            }
-            None => None,
-        }
-    } else {
-        None
-    };
-
-    let file_type = *file_type;
-    let decoded = py.detach(|| {
-        rpg::coder::Decoded::load(&bytes, file_type, proj_key).map(rpg::coder::Decoded::into_owned)
-    });
-    if file_type == FileType::TileSetData && decoded.as_ref().map_or(true, rpg::coder::Decoded::is_pro) {
-        let mut has_siblings = false;
-        let mut is_pro = false;
-        for (_, kind, sibling_raw) in &entries {
-            if matches!(kind, FileType::Project | FileType::TileSetData) {
-                continue;
-            }
-            let sibling_bytes: Vec<u8> = sibling_raw.bind(py).extract()?;
-            let sibling_kind = *kind;
-            if let Ok(sibling) = py.detach(|| rpg::coder::Decoded::load(&sibling_bytes, sibling_kind, None)) {
-                has_siblings = true;
-                if sibling.is_pro() {
-                    is_pro = true;
-                    break;
-                }
-            }
-        }
-        if has_siblings && !is_pro {
-            return Ok(Decoded(
-                py.detach(|| rpg::coder::Decoded::load_legacy(&bytes, file_type).map(rpg::coder::Decoded::into_owned))
-                    .checked()?,
-            ));
-        }
-    }
-    Ok(Decoded(decoded.checked()?))
 }
 #[pyfunction]
 pub fn parse_game_dat(py: Python<'_>, name: &str, decoded: &Decoded) -> PyResult<Object> {
@@ -282,22 +222,12 @@ pub fn wolfx_dictionary(py: Python<'_>, decoded: &Arg<'_>) -> PyResult<Object> {
         items.push((name, file_type, data));
     }
     let dict = py
-        .detach(|| -> Result<wolfx::Dictionary, game::GameError> {
-            let mut dict = wolfx::Dictionary::new();
-            for (name, file_type, data) in &items {
-                match file_type {
-                    FileType::Map => {
-                        let map = game::parse_map(name, &data.get().0)?;
-                        dict.harvest(map.events.iter().flat_map(|e| &e.pages).flat_map(|p| &p.commands));
-                    }
-                    FileType::CommonEvent => {
-                        let events = game::parse_common_events(name, &data.get().0)?;
-                        dict.harvest(events.events.iter().flat_map(|e| &e.commands));
-                    }
-                    _ => {}
-                }
-            }
-            Ok(dict)
+        .detach(|| {
+            game::wolfx_dictionary_of(
+                items
+                    .iter()
+                    .map(|(name, file_type, data)| (name.as_str(), *file_type, &data.get().0)),
+            )
         })
         .checked()?;
     dict.put(py)

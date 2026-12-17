@@ -1,27 +1,11 @@
 """Ensure that reviewed names resolve on the installed wheel."""
 
+import ast
 import json
 import re
 import unittest
 from importlib import import_module
 from pathlib import Path
-
-# Rust ownership, constructors, enum constructors and built-in Python operations.
-EQUIVALENTS = {
-    "crypt.KeyBuf": {"len", "is_empty", "as_slice"},
-    "dxa.Archive": {"open_owned"},
-    "dxa.detect": {"open", "open_owned"},
-    "dxa.builder.Builder": {"node_mut", "encode_options"},
-    "rpg.coder.Decoded": {"into_owned"},
-    "rpg.coder.Sink": {"as_slice", "is_empty", "len", "into_vec", "with_capacity"},
-    "rpg.command.Command": {"displayed_text_mut"},
-    "rpg.command.CommandKind": {"name", "code", "from_code", "Other"},
-    "rpg.command.PictureKind": {"from_bits", "Other"},
-    "rpg.command.ProFeatureKind": {"from_id", "Other"},
-    "rpg.encoder.DataFile": {"payload_mut", "set_payload", "with_prefix"},
-    "rpg.save.wire.Text16": {"set_text"},
-    "rpg.save.wire.Text32": {"set_text"},
-}
 
 
 class TestAPI(unittest.TestCase):
@@ -41,7 +25,7 @@ class TestAPI(unittest.TestCase):
             else:
                 target = module = import_module("fenriir." + path)
             for member in record["members"]:
-                if member == "new" or member in EQUIVALENTS.get(path, set()):
+                if member == "new" or member in record.get("skip", ()):
                     continue
                 child = inventory.get(f"{path}.{member}")
                 if child and child["python"] != f"{path}.{member}":
@@ -54,3 +38,19 @@ class TestAPI(unittest.TestCase):
                         or hasattr(module, leaf + member)
                         or member in getattr(target, "__annotations__", {})
                     )
+
+    def test_record_fields_keep_the_order_rust_passes_them_in(self):
+        # `record!(Type, Name, a, b)` builds the dataclass positionally, so a reordered field swaps values silently.
+        root = Path(__file__).parent.parent
+        source = "\n".join(path.read_text(encoding="utf-8") for path in (root / "src").glob("*.rs"))
+        tree = ast.parse((root / "fenriir" / "_models.py").read_text(encoding="utf-8"))
+        classes = {
+            node.name: [item.target.id for item in node.body if isinstance(item, ast.AnnAssign)]
+            for node in tree.body
+            if isinstance(node, ast.ClassDef)
+        }
+        records = re.findall(r"^record!\(\s*[^,]+,\s*(\w+),\s*([^)]*)\)", source, re.M | re.S)
+        self.assertTrue(records)
+        for name, fields in records:
+            with self.subTest(record=name):
+                self.assertEqual(classes.get(name), [field.strip() for field in fields.split(",") if field.strip()])

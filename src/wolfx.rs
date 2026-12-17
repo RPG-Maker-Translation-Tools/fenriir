@@ -22,7 +22,15 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use crate::{error::WolfxError, rpg::command::Command};
+use crate::{
+    error::{WolfError, WolfxError},
+    rpg::{
+        command::Command,
+        coder::{Decoded, FileType},
+        common_events::CommonEvents,
+        map::Map,
+    },
+};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
@@ -144,6 +152,7 @@ pub fn validate_checksum(payload: &[u8], checksum: &[u8; 5]) -> bool {
 
 /// [`validate_checksum`] over a payload of `len` bytes, read one sample at a time. `len` must not
 /// be zero.
+#[allow(clippy::cast_precision_loss)]
 fn samples_match(len: usize, checksum: [u8; 5], byte_at: impl Fn(usize) -> u8) -> bool {
     // The precision the cast can lose is the point: it is what the C++ does, and the sample
     // positions have to come out the same.
@@ -199,6 +208,32 @@ impl Dictionary {
             string_values: BTreeMap::new(),
             int_values: BTreeMap::new(),
         }
+    }
+
+    /// [`Self::harvest`] over every command of a decoded map or common-event file. Other kinds add nothing.
+    ///
+    /// # Errors
+    ///
+    /// Whatever [`Map::parse`] or [`CommonEvents::parse`] reports.
+    pub fn harvest_decoded(&mut self, decoded: &Decoded<'_>) -> Result<(), WolfError> {
+        let mut cursor = decoded.cursor();
+        match decoded.file_type() {
+            FileType::Map => {
+                let map = Map::parse(&mut cursor)?;
+                self.harvest(
+                    map.events
+                        .iter()
+                        .flat_map(|event| &event.pages)
+                        .flat_map(|page| &page.commands),
+                );
+            }
+            FileType::CommonEvent => {
+                let events = CommonEvents::parse(&mut cursor)?;
+                self.harvest(events.events.iter().flat_map(|event| &event.commands));
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Record every value `commands` assign to a string or numeric variable, and every `.wolfx` key

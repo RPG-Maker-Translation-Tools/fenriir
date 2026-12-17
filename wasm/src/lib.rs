@@ -1,4 +1,12 @@
 #![doc = include_str!("../README.md")]
+#![allow(
+    clippy::float_cmp,
+    clippy::cast_precision_loss,
+    clippy::missing_const_for_fn,
+    clippy::missing_errors_doc,
+    clippy::must_use_candidate,
+    clippy::needless_pass_by_value
+)]
 
 mod archive;
 mod builder;
@@ -7,7 +15,6 @@ mod error;
 mod game;
 mod js;
 pub use js::{DumpOptionsParam, ExtraKeysParam};
-mod primitives;
 mod pro;
 mod wolfx;
 
@@ -139,7 +146,6 @@ pub use data::{
     parse, parse_database, parse_save, project_key, save_payload,
 };
 pub use game::{DataFiles, classify_name, is_carrier, project_name};
-pub use primitives::*;
 pub use pro::*;
 pub use wolfx::*;
 

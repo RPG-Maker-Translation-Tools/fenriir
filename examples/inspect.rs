@@ -4,6 +4,7 @@ use fenriir::{
 };
 use std::path::Path;
 
+#[allow(clippy::option_if_let_else)]
 fn main() {
     let dir = std::env::args().nth(1).unwrap_or_else(|| {
         eprintln!("usage: inspect <game dir>");

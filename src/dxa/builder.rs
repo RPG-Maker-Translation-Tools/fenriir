@@ -15,7 +15,7 @@
 
 use crate::{
     dxa::{
-        ANTI_UNPACK, Archive, Cipher, Entry, FileKey, MAX_DEPTH, MAX_PATH, encrypt_wolf_archive,
+        ANTI_UNPACK, Archive, Cipher, Entry, FileKey, MAX_DEPTH, MAX_LZ_FILE, MAX_PATH, encrypt_wolf_archive,
         header::{self, ATTRIBUTE_DIRECTORY, Directory, FileHead, Generation, Head, Name, split_path},
         huffman, key, key_text, lzss, uses_new_crypt,
     },
@@ -150,6 +150,7 @@ impl File {
 }
 
 /// An archive being assembled.
+#[allow(clippy::type_complexity)]
 pub struct Builder {
     generation: Generation,
     version: u16,
@@ -160,7 +161,12 @@ pub struct Builder {
     options: Options,
     /// Per-directory child index: uppercased directory path -> (children len, uppercased name -> index).
     dir_index: BTreeMap<Vec<u8>, (usize, BTreeMap<Vec<u8>, usize>)>,
-    /// The archive root. Its own name is always empty.
+    /// Files handed out by [`Builder::node_mut`], which may have been renamed: directory key -> (child slot, its
+    /// uppercased name when handed out). Settled against the index the next time that directory is searched.
+    renamed: BTreeMap<Vec<u8>, Vec<(usize, Vec<u8>)>>,
+    /// The archive root. Its own name is always empty. Rename through [`Builder::node_mut`] or
+    /// replace the tree with [`Builder::set_root`]: [`Builder::insert`] does not see a name changed
+    /// here directly.
     pub root: Dir,
 }
 
@@ -182,6 +188,7 @@ impl Builder {
             key_string: Vec::new(),
             options: Options::wolf(),
             dir_index: BTreeMap::new(),
+            renamed: BTreeMap::new(),
             root: Dir::default(),
         }
     }
@@ -219,6 +226,7 @@ impl Builder {
     pub fn set_root(&mut self, root: Dir) {
         self.root = root;
         self.dir_index.clear();
+        self.renamed.clear();
     }
 
     /// Put `data` at `path`, creating directories along the way.
@@ -253,7 +261,14 @@ impl Builder {
         let mut dir_key = Vec::new();
         for part in dirs {
             let part_upper: Vec<u8> = header::uppercased(part).collect();
-            let at = find_child_indexed(&mut self.dir_index, &dir_key, &here.children, &part_upper, part);
+            let at = find_child_indexed(
+                &mut self.dir_index,
+                &mut self.renamed,
+                &dir_key,
+                &here.children,
+                &part_upper,
+                part,
+            );
             let at = if let Some(at) = at {
                 at
             } else {
@@ -289,7 +304,14 @@ impl Builder {
         }
 
         let name_upper: Vec<u8> = header::uppercased(name).collect();
-        if let Some(at) = find_child_indexed(&mut self.dir_index, &dir_key, &here.children, &name_upper, name) {
+        if let Some(at) = find_child_indexed(
+            &mut self.dir_index,
+            &mut self.renamed,
+            &dir_key,
+            &here.children,
+            &name_upper,
+            name,
+        ) {
             match &mut here.children[at] {
                 Node::File(file) => file.set_data(data),
                 Node::Dir(_) => {
@@ -313,24 +335,64 @@ impl Builder {
 
     /// The file or directory at `path`, split as [`Builder::insert`] splits it.
     pub fn node_mut(&mut self, path: &[u8]) -> Option<&mut Node> {
+        self.find_mut(path, true)
+    }
+
+    /// Look `path` up through the same name index `insert` uses. With `renaming`, the caller may rename the node,
+    /// which the cached names would not see. A directory's name is part of its children's keys, so it drops the
+    /// whole index; a file is noted and settled by the next search of its directory, which keeps a loop of
+    /// `insert` and `node_mut` linear.
+    fn find_mut(&mut self, path: &[u8], renaming: bool) -> Option<&mut Node> {
         let parts = split_path(path, self.char_code_format);
         let (name, dirs) = parts.split_last()?;
 
         let mut here = &mut self.root;
+        let mut dir_key = Vec::new();
         for part in dirs {
-            match here.children.iter_mut().find(|c| same_name(c.name(), part))? {
-                Node::Dir(d) => here = d,
+            let part_upper: Vec<u8> = header::uppercased(part).collect();
+            let at = find_child_indexed(
+                &mut self.dir_index,
+                &mut self.renamed,
+                &dir_key,
+                &here.children,
+                &part_upper,
+                part,
+            )?;
+            match &mut here.children[at] {
+                Node::Dir(dir) => here = dir,
                 Node::File(_) => return None,
             }
+            if !dir_key.is_empty() {
+                dir_key.push(0);
+            }
+            dir_key.extend_from_slice(&part_upper);
         }
-        here.children.iter_mut().find(|c| same_name(c.name(), name))
+
+        let name_upper: Vec<u8> = header::uppercased(name).collect();
+        let at = find_child_indexed(
+            &mut self.dir_index,
+            &mut self.renamed,
+            &dir_key,
+            &here.children,
+            &name_upper,
+            name,
+        )?;
+        if renaming {
+            if matches!(here.children[at], Node::Dir(_)) {
+                self.dir_index.clear();
+                self.renamed.clear();
+            } else {
+                self.renamed.entry(dir_key).or_default().push((at, name_upper));
+            }
+        }
+        here.children.get_mut(at)
     }
 
     /// Replace the contents of an existing file, keeping everything else about it.
     ///
     /// Returns whether the path was found.
     pub fn replace(&mut self, path: &[u8], data: Vec<u8>) -> bool {
-        match self.node_mut(path) {
+        match self.find_mut(path, false) {
             Some(Node::File(file)) => {
                 file.set_data(data);
                 true
@@ -372,10 +434,14 @@ struct Writer {
     data: Vec<u8>,
     /// Uppercased ancestor names, innermost first, for the v8 per-file key.
     ancestors: Vec<Vec<u8>>,
+    /// The LZ match finder, whose tables are kept from file to file.
+    lzss: lzss::Encoder,
 }
 
 impl Writer {
-    fn new(builder: Builder) -> Result<Self, DxaError> {
+    fn new(mut builder: Builder) -> Result<Self, DxaError> {
+        // Only v8 has the flag. Older readers expect the XOR whatever was asked.
+        builder.options.no_key &= matches!(builder.generation, Generation::V8);
         let cipher = Cipher::for_crypt(builder.crypt_version, &builder.key_string, &builder.reserve)?;
         let head_size = builder.generation.write_head_size(builder.version);
         Ok(Self {
@@ -386,6 +452,7 @@ impl Writer {
             data: vec![0; head_size],
             dirs: Vec::new(),
             ancestors: Vec::new(),
+            lzss: lzss::Encoder::new(),
         })
     }
 
@@ -452,17 +519,34 @@ impl Writer {
         // The tree is consumed, so each file's contents are freed as soon as they are written and
         // the decoded copy shrinks while the archive grows.
         for (i, child) in root.children.into_iter().enumerate() {
-            self.emit(child, &root_dir, i, 1)?;
+            self.emit(child, &root_dir, 0, i, 1)?;
         }
 
         self.assemble()
     }
 
     /// Write one child of `parent`, which occupies slot `slot` of the parent's file-table block.
+    /// `parent_at` is where the parent's record sits in the directory table.
     /// `depth` is how many directories deep the child sits, the root's own children being 1.
-    fn emit(&mut self, node: Node, parent: &Directory, slot: usize, depth: usize) -> Result<(), DxaError> {
+    fn emit(
+        &mut self,
+        node: Node,
+        parent: &Directory,
+        parent_at: u64,
+        slot: usize,
+        depth: usize,
+    ) -> Result<(), DxaError> {
+        // [`Builder::set_root`] takes a tree [`Builder::insert`] never checked.
+        let name = node.name();
+        if name.contains(&0) {
+            return Err(DxaError::Invalid { what: "NUL in name" });
+        }
+        if self.ancestors.iter().map(|part| part.len() + 1).sum::<usize>() + name.len() > MAX_PATH {
+            return Err(DxaError::Invalid { what: "path too long" });
+        }
+
         match node {
-            Node::Dir(dir) => self.emit_dir(dir, parent, slot, depth),
+            Node::Dir(dir) => self.emit_dir(dir, parent, parent_at, slot, depth),
             Node::File(file) => {
                 self.emit_file(&file, parent, slot);
                 Ok(())
@@ -470,7 +554,14 @@ impl Writer {
         }
     }
 
-    fn emit_dir(&mut self, dir: Dir, parent: &Directory, slot: usize, depth: usize) -> Result<(), DxaError> {
+    fn emit_dir(
+        &mut self,
+        dir: Dir,
+        parent: &Directory,
+        parent_at: u64,
+        slot: usize,
+        depth: usize,
+    ) -> Result<(), DxaError> {
         // `Builder::root` is public, so the tree may be deeper than `insert` would have built it -
         // and deeper than `Archive::open` reads, which also bounds this recursion.
         if depth > MAX_DEPTH {
@@ -479,16 +570,22 @@ impl Writer {
             });
         }
 
+        if dir.name.is_empty() {
+            return Err(DxaError::Invalid {
+                what: "directory without a name",
+            });
+        }
+
         let generation = self.generation();
         let entry_size = self.file_head_size();
-        let none = generation.none();
 
+        let record_at = self.dirs.len() as u64;
         let head = FileHead {
             name_address: self.names.len() as u64,
             attributes: dir.attributes,
             time: dir.time,
             // A directory's "data address" is where its record lands in the directory table.
-            data_address: self.dirs.len() as u64,
+            data_address: record_at,
             data_size: 0,
             press_data_size: None,
             huff_press_data_size: None,
@@ -501,24 +598,10 @@ impl Writer {
         let bytes = head.write(generation, self.builder.version);
         self.files[own_head_at..own_head_at + entry_size].copy_from_slice(&bytes);
 
-        // DxLib reads the parent's *file head* back out to find where the parent's directory
-        // record sits. Root is the special case: its own address is zero, and a child of the root
-        // records a parent address of zero rather than chasing it.
-        let parent_dir_address = if parent.parent_directory_address == none || parent.directory_address == 0 {
-            0
-        } else {
-            FileHead::parse_at(
-                &self.files,
-                parent.directory_address as usize,
-                generation,
-                self.builder.version,
-            )?
-        };
-
         let dir_record = Directory::new(
             generation,
             own_head_at as u64,
-            parent_dir_address,
+            parent_at,
             dir.children.len() as u64,
             self.files.len() as u64,
         );
@@ -532,7 +615,7 @@ impl Writer {
 
         self.ancestors.push(upper);
         for (i, child) in dir.children.into_iter().enumerate() {
-            self.emit(child, &dir_record, i, depth + 1)?;
+            self.emit(child, &dir_record, record_at, i, depth + 1)?;
         }
         self.ancestors.pop();
 
@@ -614,6 +697,7 @@ impl Writer {
     }
 
     /// Compress, Huffman-code and append one file's data, filling in the size fields as it goes.
+    #[allow(clippy::cast_precision_loss)]
     fn write_data(&mut self, name: &[u8], data: &[u8], head: &mut FileHead, file_key: &FileKey) {
         let options = self.builder.options;
         let extension = extension_of(name);
@@ -629,16 +713,15 @@ impl Writer {
             && (options.always_huffman || matches!(extension, Some(e) if in_list(e, &MEDIA_EXTENSIONS)));
 
         let size = data.len() as u64;
-        // An LZ stream records both of its lengths in 32 bits; half that leaves room for expansion.
         // DXA v1's 40-byte file header has no `press_data_size` field, so v1 entries stay uncompressed.
         let may_press = options.press
             && self.builder.version >= 2
-            && size <= u64::from(u32::MAX / 2)
+            && size <= MAX_LZ_FILE
             && (always_press || size < LARGE_FILE)
             && (always_press || !matches!(extension, Some(e) if in_list(e, &NO_PRESS_EXTENSIONS)));
 
         if may_press {
-            let pressed = lzss::encode(data, options.max_press);
+            let pressed = self.lzss.encode(data, options.max_press);
             // DxLib compares in `f64`; at these sizes the conversion is exact either way, but
             // matching the comparison it actually makes is the point.
             let ratio = pressed.len() as f64 / size as f64;
@@ -810,8 +893,10 @@ fn same_name(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && header::uppercased(a).eq(header::uppercased(b))
 }
 
+#[allow(clippy::type_complexity)]
 fn find_child_indexed(
     index: &mut BTreeMap<Vec<u8>, (usize, BTreeMap<Vec<u8>, usize>)>,
+    renamed: &mut BTreeMap<Vec<u8>, Vec<(usize, Vec<u8>)>>,
     dir_key: &[u8],
     children: &[Node],
     name_upper: &[u8],
@@ -820,6 +905,15 @@ fn find_child_indexed(
     let entry = index.entry(dir_key.to_vec()).or_insert_with(|| (0, BTreeMap::new()));
     if entry.0 != children.len() {
         rebuild_dir_index(entry, children);
+        renamed.remove(dir_key);
+    }
+    for (at, old) in renamed.remove(dir_key).into_iter().flatten() {
+        if entry.1.get(&old) == Some(&at) {
+            entry.1.remove(&old);
+        }
+        if let Some(child) = children.get(at) {
+            entry.1.entry(header::uppercased(child.name()).collect()).or_insert(at);
+        }
     }
     if let Some(&at) = entry.1.get(name_upper) {
         if children.get(at).is_some_and(|c| same_name(c.name(), raw_name)) {
@@ -839,6 +933,7 @@ fn rebuild_dir_index(entry: &mut (usize, BTreeMap<Vec<u8>, usize>), children: &[
     entry.0 = children.len();
 }
 
+#[allow(clippy::type_complexity)]
 fn record_child(
     index: &mut BTreeMap<Vec<u8>, (usize, BTreeMap<Vec<u8>, usize>)>,
     dir_key: &[u8],
@@ -1038,26 +1133,6 @@ impl Archive<'_> {
             time,
             children,
         })
-    }
-}
-
-/// Read a `FileHead`'s `DataAddress` straight out of a half-built file table.
-impl FileHead {
-    fn parse_at(files: &[u8], at: usize, generation: Generation, version: u16) -> Result<u64, DxaError> {
-        let head = Head {
-            version,
-            generation,
-            head_size: 0,
-            data_start: 0,
-            name_table_start: 0,
-            file_table_start: 0,
-            dir_table_start: 0,
-            char_code_format: 0,
-            flags: 0,
-            huffman_encode_kb: 0,
-            reserve: [0; 15],
-        };
-        Ok(Self::parse(files, at, &head)?.data_address)
     }
 }
 

@@ -50,9 +50,9 @@ impl From<Failure> for JsValue {
     fn from(failure: Failure) -> Self {
         let error = Error::new(&failure.message);
         error.set_name("FenriirError");
-        let target: &JsValue = error.as_ref();
+        let target: &Self = error.as_ref();
         // Setting a property on an `Error` that was just created cannot throw.
-        Reflect::set(target, &JsValue::from_str("code"), &JsValue::from_str(failure.code)).ok();
+        Reflect::set(target, &Self::from_str("code"), &Self::from_str(failure.code)).ok();
         error.into()
     }
 }

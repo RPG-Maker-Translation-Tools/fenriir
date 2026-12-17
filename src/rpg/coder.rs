@@ -28,8 +28,10 @@ const MAP_CRYPT_HEADER_SIZE: usize = 20;
 
 /// The most a decompressed data file or save may claim to be. The biggest map, database or save in a
 /// hundred contest games is a few MiB, and the LZ4 header's own size check only bounds the claim
-/// to 255 times the file, so a few MiB of input could otherwise commit gigabytes of zeros.
-const MAX_DECODED_SIZE: usize = 256 << 20;
+/// to 255 times the file, so a few MiB of input could otherwise commit gigabytes of zeros. Parsing
+/// multiplies it again - a file of minimal commands takes about 28 times its size as records - so
+/// the cap is what keeps one hostile megabyte from asking for gigabytes.
+pub(crate) const MAX_DECODED_SIZE: usize = 64 << 20;
 
 /// `len` zero bytes, or `None` when `len` is past [`MAX_DECODED_SIZE`] or there is no memory for
 /// it - which a size read off a file must not turn into an abort.
@@ -112,6 +114,13 @@ pub enum FileType {
 }
 
 impl FileType {
+    /// Whether a file of this kind parses by itself. A database needs its `.project` as well, and a
+    /// tileset has no parser.
+    #[must_use]
+    pub const fn parses_alone(self) -> bool {
+        matches!(self, Self::GameDat | Self::CommonEvent | Self::Map)
+    }
+
     /// Which three header bytes this kind's Wolf 2.x seeds come from.
     #[must_use]
     pub const fn seed_indices(self) -> SeedIndices {
@@ -157,6 +166,16 @@ pub struct Magic {
 }
 
 impl Magic {
+    /// The magic as a file writes it: Shift-JIS, or with the UTF-8 marker byte set.
+    #[must_use]
+    pub fn encoded(&self, is_utf8: bool) -> alloc::vec::Vec<u8> {
+        let mut bytes = self.bytes.to_vec();
+        if is_utf8 {
+            bytes[self.utf8_index] = 0x55;
+        }
+        bytes
+    }
+
     /// Whether `data` starts with this magic in either form, and which form it was.
     ///
     /// Returns `None` when it matches neither.
@@ -347,7 +366,7 @@ impl<'a> Decoded<'a> {
         // once in 256 maps - which is why this is decided by what the payload decrypts to rather
         // than by the header.
         if file_type == FileType::Map && is_legacy_map(data) {
-            out.decrypt_v2_0(data[0])?;
+            out.decrypt_v2_0()?;
             return Ok(out);
         }
 
@@ -394,7 +413,7 @@ impl<'a> Decoded<'a> {
             _ => false,
         });
         if indicator != 0 && !already_has_magic {
-            out.decrypt_v2_0(indicator)?;
+            out.decrypt_v2_0()?;
         } else if indicator == 0 {
             out.start += 1;
         }
@@ -581,7 +600,7 @@ impl<'a> Decoded<'a> {
     }
 
     /// Wolf 2.x: a crypt header, then three `rand()`-keyed XOR passes over the rest.
-    fn decrypt_v2_0(&mut self, indicator: u8) -> Result<(), WolfError> {
+    fn decrypt_v2_0(&mut self) -> Result<(), WolfError> {
         let header_size = self.file_type.crypt_header_size();
         let header = self
             .data
@@ -591,7 +610,6 @@ impl<'a> Decoded<'a> {
         let indices = self.file_type.seed_indices();
         let seeds = [header[indices[0]], header[indices[1]], header[indices[2]]];
         let kept = header.to_vec();
-        debug_assert_eq!(header[0], indicator, "the indicator is the crypt header's first byte");
 
         let mut buf = self.data[self.start + header_size..].to_vec();
         datadecrypt::v2_0::decrypt(&mut buf, seeds);
@@ -608,9 +626,8 @@ impl<'a> Decoded<'a> {
 
     /// Wolf 3.1: the 2.x scheme, then a key block whose first byte keys the paired `.project`.
     fn decrypt_v3_1(&mut self) -> Result<(), WolfError> {
-        let indicator = self.byte_at(0).unwrap_or(0);
-        if indicator != 0 {
-            self.decrypt_v2_0(indicator)?;
+        if self.byte_at(0).unwrap_or(0) != 0 {
+            self.decrypt_v2_0()?;
         }
 
         self.was_encrypted = true;

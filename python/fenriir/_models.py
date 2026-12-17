@@ -4,12 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum
-from typing import TYPE_CHECKING
 
 from . import _native
-
-if TYPE_CHECKING:
-    from .rpg.coder import Cursor, Sink
 
 
 class _OpenCode(IntEnum):
@@ -23,44 +19,11 @@ class _OpenCode(IntEnum):
         return member
 
 
-@dataclass(slots=True)
-class V33Crypt:
-    key_bytes: bytes
-    seed_bytes: bytes
-    data_size: int
-
-
 class FileKind(Enum):
     GAME_DAT = "GameDat"
     COMMON_EVENT = "CommonEvent"
     DATA_BASE = "DataBase"
     TILE_SET_DATA = "TileSetData"
-
-    def static_salt(self) -> bytes:
-        return _native.file_kind_static_salt(self)
-
-    def magic(self) -> bytes:
-        return _native.file_kind_magic(self)
-
-    def seed_indices(self) -> list[int]:
-        return _native.file_kind_seed_indices(self)
-
-
-@dataclass(slots=True)
-class ProKey:
-    key: bytes
-    pro_key: bytes | None
-
-    @staticmethod
-    def split(buf: bytes) -> ProKey:
-        return _native.pro_key_split(buf)
-
-
-@dataclass(slots=True)
-class V2Crypt:
-    key_bytes: bytes
-    seed_bytes: bytes
-    data_size: int
 
 
 @dataclass(slots=True)
@@ -113,43 +76,11 @@ class FileHead:
     def is_directory(self) -> bool:
         return _native.file_head_is_directory(self)
 
-    @staticmethod
-    def parse(data: bytes, at: int, head: Head) -> FileHead:
-        return _native.file_head_parse(data, at, head)
-
-    def write(self, generation: Generation, version: int) -> bytes:
-        return _native.file_head_write(self, generation, version)
-
 
 class Generation(Enum):
     V5 = "V5"
     V6 = "V6"
     V8 = "V8"
-
-    def head_size(self) -> int:
-        return _native.generation_head_size(self)
-
-    def key_bytes(self) -> int:
-        return _native.generation_key_bytes(self)
-
-    def is_wide(self) -> bool:
-        return _native.generation_is_wide(self)
-
-    def none(self) -> int:
-        return _native.generation_none(self)
-
-    def directory_size(self) -> int:
-        return _native.generation_directory_size(self)
-
-    def write_head_size(self, version: int) -> int:
-        return _native.generation_write_head_size(self, version)
-
-    def file_head_size(self, version: int) -> int:
-        return _native.generation_file_head_size(self, version)
-
-    @staticmethod
-    def for_version(version: int) -> Generation | None:
-        return _native.generation_for_version(version)
 
 
 @dataclass(slots=True)
@@ -171,29 +102,6 @@ class Head:
 
     def no_key(self) -> bool:
         return _native.head_no_key(self)
-
-    def no_head_press(self) -> bool:
-        return _native.head_no_head_press(self)
-
-    def xors_at_file_offset(self) -> bool:
-        return _native.head_xors_at_file_offset(self)
-
-    @staticmethod
-    def parse(data: bytes) -> Head:
-        return _native.head_parse(data)
-
-    def write(self) -> bytes:
-        return _native.head_write(self)
-
-
-@dataclass(slots=True)
-class Name:
-    original: bytes
-    upper: bytes
-
-    @staticmethod
-    def parse(table: bytes, at: int) -> Name:
-        return _native.name_parse(table, at)
 
 
 @dataclass(slots=True)
@@ -219,9 +127,6 @@ class Kind(Enum):
     COMMON_EVENT = "CommonEvent"
     OTHER = "Other"
 
-    def seed_indices(self) -> list[int]:
-        return _native.kind_seed_indices(self)
-
 
 class FileType(Enum):
     GAME_DAT = "GameDat"
@@ -230,15 +135,6 @@ class FileType(Enum):
     PROJECT = "Project"
     MAP = "Map"
     TILE_SET_DATA = "TileSetData"
-
-    def crypt_header_size(self) -> int:
-        return _native.file_type_crypt_header_size(self)
-
-    def seed_indices(self) -> list[int]:
-        return _native.file_type_seed_indices(self)
-
-    def pro_v3_kind(self) -> FileKind:
-        return _native.file_type_pro_v3_kind(self)
 
 
 @dataclass(slots=True)
@@ -329,16 +225,6 @@ class Command:
     def set_displayed_text(self, texts: list[bytes]) -> None:
         return _native.command_set_displayed_text(self, texts)
 
-    def validate(self, v35: bool) -> None:
-        return _native.command_validate(self, v35)
-
-    @staticmethod
-    def parse(cursor: Cursor, v35: bool) -> Command:
-        return _native.command_parse(cursor, v35)
-
-    def dump(self, sink: Sink, v35: bool) -> None:
-        return _native.command_dump(self, sink, v35)
-
 
 class CommandKind(_OpenCode):
     MESSAGE = 101
@@ -389,13 +275,6 @@ class RouteCommand:
     id: int
     args: list[int]
 
-    @staticmethod
-    def parse(cursor: Cursor) -> RouteCommand:
-        return _native.route_command_parse(cursor)
-
-    def dump(self, sink: Sink) -> None:
-        return _native.route_command_dump(self, sink)
-
 
 @dataclass(slots=True)
 class CommonEvent:
@@ -414,13 +293,6 @@ class CommonEvent:
 
     def fix_pro35_description(self) -> None:
         return _native.common_event_fix_pro35_description(self)
-
-    @staticmethod
-    def parse(cursor: Cursor, v35: bool, legacy: bool) -> CommonEvent:
-        return _native.common_event_parse(cursor, v35, legacy)
-
-    def dump(self, sink: Sink, v35: bool) -> None:
-        return _native.common_event_dump(self, sink, v35)
 
 
 @dataclass(slots=True)
@@ -446,13 +318,6 @@ class CommonEvents:
     def fix_pro35_descriptions(self) -> None:
         for item in self.events:
             item.fix_pro35_description()
-
-    @staticmethod
-    def parse(cursor: Cursor) -> CommonEvents:
-        return _native.common_events_parse(cursor)
-
-    def write(self, sink: Sink) -> None:
-        return _native.common_events_write(self, sink)
 
 
 class EventTail:
@@ -490,10 +355,6 @@ class Database:
     def fix_pro35_descriptions(self) -> None:
         for item in self.types:
             item.fix_pro35_description()
-
-    @staticmethod
-    def parse(cursor: Cursor, project: Cursor, was_encrypted: bool) -> Database:
-        return _native.database_parse(cursor, project, was_encrypted)
 
 
 @dataclass(slots=True)
@@ -574,10 +435,6 @@ class GameDat:
     def fix_up(self, was_encrypted: bool) -> None:
         return _native.game_dat_fix_up(self, was_encrypted)
 
-    @staticmethod
-    def parse(cursor: Cursor, was_encrypted: bool) -> GameDat:
-        return _native.game_dat_parse(cursor, was_encrypted)
-
 
 @dataclass(slots=True)
 class Event:
@@ -586,13 +443,6 @@ class Event:
     x: int
     y: int
     pages: list[Page]
-
-    @staticmethod
-    def parse(cursor: Cursor, v35: bool) -> Event:
-        return _native.event_parse(cursor, v35)
-
-    def dump(self, sink: Sink, v35: bool) -> None:
-        return _native.event_dump(self, sink, v35)
 
 
 @dataclass(slots=True)
@@ -616,13 +466,6 @@ class Map:
     def dump(self) -> bytes:
         return _native.map_dump(self)
 
-    @staticmethod
-    def parse(cursor: Cursor) -> Map:
-        return _native.map_parse(cursor)
-
-    def write(self, sink: Sink) -> None:
-        return _native.map_write(self, sink)
-
 
 @dataclass(slots=True)
 class Page:
@@ -643,13 +486,6 @@ class Page:
     collision_width: int
     collision_height: int
     page_transfer: int | None
-
-    @staticmethod
-    def parse(cursor: Cursor, v35: bool) -> Page:
-        return _native.page_parse(cursor, v35)
-
-    def dump(self, sink: Sink, v35: bool) -> None:
-        return _native.page_dump(self, sink, v35)
 
 
 class SaveGeneration(Enum):
@@ -715,16 +551,6 @@ class Grid:
     cols: int
     cells: list[int] | None
 
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Grid:
-        return _native.grid_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.grid_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.grid_write(self, sink, version)
-
 
 @dataclass(slots=True)
 class Part1:
@@ -740,31 +566,11 @@ class Part1:
     v9_19: list[int]
     values2: list[int]
 
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Part1:
-        return _native.part1_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.part1_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.part1_write(self, sink, version)
-
 
 @dataclass(slots=True)
 class Part1Block:
     v1_6: bytes
     runs: list[Part1Run]
-
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Part1Block:
-        return _native.part1_block_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.part1_block_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.part1_block_write(self, sink, version)
 
 
 @dataclass(slots=True)
@@ -793,32 +599,12 @@ class Part1Entry:
     v38: int
     v39: int
 
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Part1Entry:
-        return _native.part1_entry_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.part1_entry_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.part1_entry_write(self, sink, version)
-
 
 @dataclass(slots=True)
 class Part1Run:
     v1: int
     values: list[int]
     flags: bytes
-
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Part1Run:
-        return _native.part1_run_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.part1_run_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.part1_run_write(self, sink, version)
 
 
 @dataclass(slots=True)
@@ -883,16 +669,6 @@ class Part2:
     v123: int
     v124_127: bytes
 
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Part2:
-        return _native.part2_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.part2_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.part2_write(self, sink, version)
-
 
 @dataclass(slots=True)
 class Part3:
@@ -905,16 +681,6 @@ class Part3:
     names_old: list[list[Text16]]
     names: list[list[Text32]]
 
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Part3:
-        return _native.part3_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.part3_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.part3_write(self, sink, version)
-
 
 @dataclass(slots=True)
 class Part4:
@@ -925,31 +691,11 @@ class Part4:
     values: list[int]
     wide: list[int]
 
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Part4:
-        return _native.part4_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.part4_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.part4_write(self, sink, version)
-
 
 @dataclass(slots=True)
 class Part5:
     flags: int
     items: list[Part5Item]
-
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Part5:
-        return _native.part5_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.part5_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.part5_write(self, sink, version)
 
 
 @dataclass(slots=True)
@@ -979,45 +725,15 @@ class Part5Item:
     lists: list[list[int]]
     v91_97: list[int]
 
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Part5Item:
-        return _native.part5_item_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.part5_item_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.part5_item_write(self, sink, version)
-
 
 @dataclass(slots=True)
 class Part7:
     flag: int
     items: list[Part7Item]
 
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Part7:
-        return _native.part7_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.part7_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.part7_write(self, sink, version)
-
 
 class Part7Item:
     __slots__ = ()
-
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Part7Item:
-        return _native.part7_item_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.part7_item_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.part7_item_write(self, sink, version)
 
 
 @dataclass(slots=True)
@@ -1036,16 +752,6 @@ class Part7ItemLarge(Part7Item):
 class VersionedTexts:
     raw: list[Text32]
 
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> VersionedTexts:
-        return _native.versioned_texts_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.versioned_texts_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.versioned_texts_write(self, sink, version)
-
 
 @dataclass(slots=True)
 class VariableRow:
@@ -1058,16 +764,6 @@ class VariableDatabase:
     v1: int
     types: list[VariableType]
 
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> VariableDatabase:
-        return _native.variable_database_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.variable_database_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.variable_database_write(self, sink, version)
-
 
 @dataclass(slots=True)
 class VariableType:
@@ -1079,30 +775,10 @@ class VariableType:
     def values(self, row: int) -> list[tuple[int, int | Text32]]:
         return _native.variable_type_values(self, row)
 
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> VariableType:
-        return _native.variable_type_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.variable_type_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.variable_type_write(self, sink, version)
-
 
 @dataclass(slots=True)
 class Text16:
     raw: bytes = b""
-
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Text16:
-        return _native.text16_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.text16_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.text16_write(self, sink, version)
 
     @property
     def text(self) -> bytes:
@@ -1116,16 +792,6 @@ class Text16:
 @dataclass(slots=True)
 class Text32:
     raw: bytes = b""
-
-    @staticmethod
-    def read(cursor: Cursor, version: int) -> Text32:
-        return _native.text32_read(cursor, version)
-
-    def validate(self, version: int) -> None:
-        return _native.text32_validate(self, version)
-
-    def write(self, sink: Sink, version: int) -> None:
-        return _native.text32_write(self, sink, version)
 
     @property
     def text(self) -> bytes:

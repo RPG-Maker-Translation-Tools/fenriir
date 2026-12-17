@@ -113,6 +113,7 @@ fn main() -> ExitCode {
 /// A folder that is no game and holds none comes back as itself, so that `check` reports it.
 #[must_use]
 pub fn discover(dir: &Path) -> Vec<std::path::PathBuf> {
+    #[allow(clippy::similar_names)]
     fn walk(dir: &Path, in_game: bool, out: &mut Vec<std::path::PathBuf>) {
         let is_game = Game::open(dir).is_ok_and(|game| !in_game || game.has_executable());
         if is_game {

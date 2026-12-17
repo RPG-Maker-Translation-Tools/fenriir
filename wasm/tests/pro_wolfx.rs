@@ -7,12 +7,9 @@ use fenriir::{crypt::datadecrypt, pro::unprotect};
 use fenriir_wasm::{
     Decoded, Dictionary, FileType, UnprotectKind, pro_dxarc_key, pro_game_dat_update_size, pro_protection_key,
     pro_unprotect_v1_dat, pro_unprotect_v1_project, pro_unprotect_v35_dat, pro_unprotect_v35_project,
-    pro_validate_protection_key, wolfx_data_offset, wolfx_decrypt, wolfx_decrypt_blob, wolfx_fnv1, wolfx_static_blob,
-    wolfx_validate_checksum,
+    pro_validate_protection_key, wolfx_decrypt,
 };
 use wasm_bindgen_test::wasm_bindgen_test;
-
-
 
 #[wasm_bindgen_test]
 fn the_pro_v1_archive_key_agrees_with_the_library() {
@@ -135,38 +132,6 @@ fn unprotecting_agrees_with_the_library() {
     }
 }
 
-
-
-#[wasm_bindgen_test]
-fn wolfx_primitives_agree_with_the_library() {
-    const KEYS: [&[u8]; 4] = [b"", b"a", b"wolfx-test-key", "\u{3042}\u{3044}".as_bytes()];
-
-    for key in KEYS {
-        let blob = wolfx_static_blob(key);
-        assert_eq!(blob, fenriir::wolfx::static_blob(key), "key {key:?}");
-        assert_eq!(wolfx_fnv1(&blob), fenriir::wolfx::fnv1(&blob));
-        assert_eq!(
-            wolfx_data_offset(&blob).unwrap(),
-            fenriir::wolfx::data_offset(blob.as_slice().try_into().unwrap())
-        );
-
-        for seed in [0u32, 1, 0xDEAD_BEEF] {
-            assert_eq!(
-                wolfx_decrypt_blob(seed, &blob).unwrap(),
-                fenriir::wolfx::decrypt_blob(seed, blob.as_slice().try_into().unwrap()),
-                "seed {seed:#x}"
-            );
-        }
-    }
-
-    // The published FNV-1a vector.
-    assert_eq!(wolfx_fnv1(b"foobar"), 0xBF9C_F968);
-
-    let blob = wolfx_static_blob(b"k");
-    assert_eq!(code_of(wolfx_decrypt_blob(1, &blob[..10])), "InvalidArgument");
-    assert_eq!(code_of(wolfx_data_offset(&[0; 3])), "InvalidArgument");
-}
-
 #[wasm_bindgen_test]
 fn a_file_that_is_not_wolfx_is_refused_and_a_dictionary_without_the_answer_finds_no_key() {
     // Opens like a .wolfx file, and is not one any key opens.
@@ -234,11 +199,4 @@ fn a_dictionary_is_harvested_from_decoded_map_and_common_event_files_and_nothing
     assert_eq!(number(&get(&counts, "stringValues")), 1.0);
     assert_eq!(number(&get(&counts, "intValues")), 1.0);
     assert_eq!(number(&get(&counts, "keys")), 1.0, "only the empty key");
-}
-
-#[wasm_bindgen_test]
-fn wolfx_checksums_are_validated() {
-    let payload = fill(100, 1);
-    assert!(!wolfx_validate_checksum(&payload, &[0u8; 5]).unwrap());
-    assert_eq!(code_of(wolfx_validate_checksum(&payload, &[0u8; 4])), "InvalidArgument");
 }

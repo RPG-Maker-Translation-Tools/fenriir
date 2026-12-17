@@ -92,8 +92,6 @@ impl DumpOptions {
     }
 }
 
-
-
 /// A data file with its encryption and compression undone, and everything needed to put them back.
 ///
 /// Owns its bytes, so nothing here borrows from the caller's input. Call `free()` when done.
@@ -175,7 +173,7 @@ impl Decoded {
     /// `projKey` is only used for `FileType.Project`, which cannot be decoded without the key from
     /// its paired `.dat` - pass the `projKey` of that `.dat`'s `Decoded`, or `projectKey(dat)`.
     #[wasm_bindgen(constructor)]
-    pub fn new(bytes: &[u8], file_type: FileType, proj_key: Option<f64>) -> Result<Decoded> {
+    pub fn new(bytes: &[u8], file_type: FileType, proj_key: Option<f64>) -> Result<Self> {
         Self::load(bytes, file_type.into(), proj_key_arg(proj_key)?)
     }
 
@@ -268,7 +266,7 @@ impl Decoded {
     /// A database is two files and neither is readable alone: the `.project` holds the schema, the
     /// `.dat` the values, and a Pro `.project` is obfuscated with a key only the `.dat` reveals.
     #[wasm_bindgen(js_name = parseDatabase)]
-    pub fn parse_database(dat: &Decoded, project: &Decoded) -> Result<JsValue> {
+    pub fn parse_database(dat: &Self, project: &Self) -> Result<JsValue> {
         database_model(&dat.inner, &project.inner)
     }
 
@@ -306,8 +304,6 @@ impl Decoded {
     }
 }
 
-
-
 /// Undo a data file's own encryption and compression, without keeping any state.
 ///
 /// `projKey` is only used for `FileType.Project` - pass what `projectKey` returned for its `.dat`.
@@ -332,10 +328,7 @@ pub fn project_key(dat: &[u8]) -> Result<Option<u16>> {
 #[wasm_bindgen]
 pub fn parse(bytes: &[u8], file_type: FileType) -> Result<JsValue> {
     let file_type = CoderFileType::from(file_type);
-    if matches!(
-        file_type,
-        CoderFileType::DataBase | CoderFileType::Project | CoderFileType::TileSetData
-    ) {
+    if !file_type.parses_alone() {
         return Err(Failure::out_of_range(
             "a database needs both halves (parseDatabase), and a tileset has no parser",
         ));
@@ -415,15 +408,11 @@ pub fn dump_database_project(value: JsValue, options: Option<DumpOptionsParam>) 
     Ok(database_value(value, &options)?.dump_project())
 }
 
-
-
 /// The name of a command kind, or `"Other"` for a code the library does not know.
 #[wasm_bindgen(js_name = commandKindName)]
 pub fn command_kind_name(code: u32) -> String {
     CommandKind::from_code(code).name().to_owned()
 }
-
-
 
 /// The magic a file type opens with, in its Shift-JIS or UTF-8 form. Rejects types without one
 /// (a `.project`, a tileset) with code `OutOfRange`.
@@ -439,14 +428,8 @@ pub fn magic(file_type: FileType, is_utf8: bool) -> Result<Vec<u8>> {
         }
     };
 
-    let mut bytes = magic.bytes.to_vec();
-    if is_utf8 {
-        bytes[magic.utf8_index] = 0x55;
-    }
-    Ok(bytes)
+    Ok(magic.encoded(is_utf8))
 }
-
-
 
 /// Read a `.sav` file into a JavaScript object. Text is a string where it is UTF-8 and a list of
 /// bytes where it is not, and keeps the NUL that ends it.

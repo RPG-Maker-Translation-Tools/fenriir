@@ -12,7 +12,7 @@ fn name(code: i32) -> String {
 fn every_error_code_has_a_name() {
     // `FenriirError`'s own name table is an exhaustive `match`, so a variant without a name does not
     // compile; what is left to check is that the codes run without gaps from `Ok`.
-    let named = (0..).take_while(|&code| name(code) != "unknown").count();
+    let named = (0..=i32::MAX).take_while(|&code| name(code) != "unknown").count();
 
     assert!(named > FenriirError::Collision as usize, "only {named} codes are named");
     for code in named as i32..1000 {

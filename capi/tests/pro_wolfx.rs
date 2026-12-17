@@ -5,8 +5,6 @@ use fenriir::*;
 use fenriir_core::crypt::datadecrypt;
 use std::ptr;
 
-
-
 #[test]
 fn the_pro_v1_archive_key_agrees_with_the_library() {
     for seed in 1..=3u32 {
@@ -254,57 +252,6 @@ fn unprotecting_agrees_with_the_library() {
     }
 }
 
-
-
-#[test]
-fn wolfx_primitives_agree_with_the_library() {
-    const KEYS: [&[u8]; 4] = [b"", b"a", b"wolfx-test-key", "\u{3042}\u{3044}".as_bytes()];
-
-    unsafe {
-        let mut error = slot();
-        for key in KEYS {
-            let mut blob = [0u8; 64];
-            assert!(fenriir_wolfx_static_blob(
-                key.as_ptr(),
-                key.len(),
-                blob.as_mut_ptr(),
-                &raw mut error
-            ));
-            assert_eq!(blob, fenriir_core::wolfx::static_blob(key), "key {key:?}");
-            assert_eq!(
-                fenriir_wolfx_fnv1(blob.as_ptr(), blob.len()),
-                fenriir_core::wolfx::fnv1(&blob)
-            );
-            assert_eq!(
-                fenriir_wolfx_data_offset(blob.as_ptr()),
-                fenriir_core::wolfx::data_offset(&blob)
-            );
-
-            for seed in [0u32, 1, 0xDEAD_BEEF] {
-                let mut out = [0u8; 256];
-                assert!(fenriir_wolfx_decrypt_blob(
-                    seed,
-                    blob.as_ptr(),
-                    out.as_mut_ptr(),
-                    &raw mut error
-                ));
-                assert_eq!(out, fenriir_core::wolfx::decrypt_blob(seed, &blob), "seed {seed:#x}");
-            }
-        }
-
-        // The published FNV-1a vector, through the C function.
-        assert_eq!(fenriir_wolfx_fnv1(b"foobar".as_ptr(), 6), 0xBF9C_F968);
-
-        assert!(!fenriir_wolfx_decrypt_blob(
-            1,
-            ptr::null(),
-            ptr::null_mut(),
-            &raw mut error
-        ));
-        assert_eq!(error, FenriirError::NullArgument);
-    }
-}
-
 #[test]
 fn a_file_that_is_not_wolfx_is_refused_and_a_dictionary_without_the_answer_finds_no_key() {
     // Opens like a .wolfx file, and is not one any key opens.
@@ -440,24 +387,6 @@ fn a_dictionary_is_harvested_from_decoded_map_and_common_event_files() {
         fenriir_decoded_free(map);
         fenriir_decoded_free(events);
         fenriir_decoded_free(dat);
-    }
-}
-
-#[test]
-fn wolfx_checksums_are_validated() {
-    unsafe {
-        let payload = fill(100, 1);
-        let bad = [0u8; 5];
-        assert!(!fenriir_wolfx_validate_checksum(
-            payload.as_ptr(),
-            payload.len(),
-            bad.as_ptr()
-        ));
-        assert!(!fenriir_wolfx_validate_checksum(
-            payload.as_ptr(),
-            payload.len(),
-            ptr::null()
-        ));
     }
 }
 

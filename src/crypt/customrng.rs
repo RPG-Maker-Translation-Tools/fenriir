@@ -60,6 +60,7 @@ impl Default for RngData {
     }
 }
 
+#[allow(clippy::verbose_bit_mask)]
 const fn rng1(seed1: &mut u32) -> u32 {
     let s1 = *seed1;
 
@@ -107,7 +108,7 @@ const fn rng2(seed1: &mut u32) -> u32 {
     }
 
     if state == 0 {
-        state = 0x173BEF;
+        state = 0x0017_3BEF;
     } else if state as u16 == 0 {
         state ^= 0x55AA_55AA;
     }
@@ -116,6 +117,7 @@ const fn rng2(seed1: &mut u32) -> u32 {
     state
 }
 
+#[allow(clippy::verbose_bit_mask)]
 const fn rng3(seed2: &mut u32) -> u32 {
     let seed = *seed2;
 
@@ -154,6 +156,7 @@ pub const fn custom_rng3(rd: &mut RngData) -> u32 {
     rng3(&mut rd.seed2)
 }
 
+#[allow(clippy::verbose_bit_mask)]
 fn chain_row(seed1: &mut u32, seed2: &mut u32, counter: &mut u32, data: &mut [u32; RngData::INNER_LEN]) {
     for (i, slot) in data.iter_mut().enumerate() {
         let rn = rng2(seed1);
@@ -225,6 +228,7 @@ pub fn run_chain(rd: &mut RngData, seed1: u32, seed2: u32) {
 ///
 /// The iteration count extends itself when case `0x11` comes up, capped at 50 - and the cap is
 /// checked at the *end* of each pass, so it can briefly exceed 50 before being clamped.
+#[allow(clippy::verbose_bit_mask)]
 pub fn a_lot_of_rng_stuff(
     rd: &mut RngData,
     mut a2: u32,

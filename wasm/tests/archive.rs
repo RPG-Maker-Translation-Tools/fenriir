@@ -297,3 +297,8 @@ fn read_strips_wolfs_anti_extraction_notice_and_read_raw_keeps_it_so_a_repack_is
 
     assert_eq!(archive.rebuild().unwrap().finish().unwrap(), bytes);
 }
+
+#[wasm_bindgen_test]
+fn the_version_is_the_crates() {
+    assert_eq!(fenriir_wasm::version(), env!("CARGO_PKG_VERSION"));
+}

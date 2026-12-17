@@ -205,6 +205,7 @@ unsafe fn only_padding_differs(archive: *const FenriirArchive, want: &[u8], got:
 }
 
 /// Every data file of one archive through the C API, then the archive repacked with them.
+#[allow(clippy::option_if_let_else)]
 unsafe fn check_archive(bytes: &[u8], extra_key: Option<&[u8]>, failures: &mut Vec<String>, name: &str) {
     unsafe {
         let mut fail = |what: String| failures.push(format!("{name}: {what}"));

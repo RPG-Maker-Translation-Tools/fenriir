@@ -152,42 +152,66 @@ fn leaves(weights: impl Iterator<Item = u64>) -> [Node; NODES] {
 /// The scan is linear and its tie-breaking falls out of the scan order rather than from any rule (a
 /// heap gives different, incompatible codes), so the encoder and the decoder have to share this.
 const fn merge(nodes: &mut [Node; NODES]) {
-    // Every merge consumes two unattached nodes and produces one, so the number of unattached
-    // nodes is always exactly `remaining` - which is why the scan below can stop counting there
-    // and never look at a node that has not been created yet.
-    let mut remaining = SYMBOLS;
+    // The unattached nodes, in index order. Every merge consumes two and appends the new one, whose
+    // index is the highest so far, so the order the scan sees them in is the same as walking every
+    // node and skipping the attached ones - without the visits to the attached.
+    // Their weights sit beside them, so the scan reads one array instead of chasing indices.
+    let mut live = [0u16; SYMBOLS];
+    let mut weights = [0u64; SYMBOLS];
+    let mut count = 0;
+    while count < SYMBOLS {
+        live[count] = count as u16;
+        weights[count] = nodes[count].weight;
+        count += 1;
+    }
     let mut next = SYMBOLS;
 
-    while remaining > 1 {
-        let (mut min1, mut min2): (i32, i32) = (-1, -1);
+    while count > 1 {
+        // `min1` is the lightest, `min2` the next; each is a position in `live`.
+        let (mut min1, mut min2) = (usize::MAX, usize::MAX);
 
-        let mut seen = 0;
         let mut at = 0;
-        while seen < remaining {
-            if nodes[at].parent == -1 {
-                seen += 1;
-                if min1 == -1 || nodes[min1 as usize].weight > nodes[at].weight {
-                    min2 = min1;
-                    min1 = at as i32;
-                } else if min2 == -1 || nodes[min2 as usize].weight > nodes[at].weight {
-                    min2 = at as i32;
-                }
+        while at < count {
+            let weight = weights[at];
+            if min1 == usize::MAX || weights[min1] > weight {
+                min2 = min1;
+                min1 = at;
+            } else if min2 == usize::MAX || weights[min2] > weight {
+                min2 = at;
             }
             at += 1;
         }
 
-        let (a, b) = (min1 as usize, min2 as usize);
+        let (a, b) = (live[min1] as usize, live[min2] as usize);
         nodes[next].parent = -1;
-        nodes[next].weight = nodes[a].weight + nodes[b].weight;
-        nodes[next].children = [min1, min2];
+        let merged = weights[min1] + weights[min2];
+        nodes[next].weight = merged;
+        nodes[next].children = [a as i32, b as i32];
 
         nodes[a].index = 0;
         nodes[b].index = 1;
         nodes[a].parent = next as i32;
         nodes[b].parent = next as i32;
 
+        // Drop the higher position first, so the lower one has not moved.
+        let (low, high) = if min1 < min2 { (min1, min2) } else { (min2, min1) };
+        let mut shift = high;
+        while shift + 1 < count {
+            live[shift] = live[shift + 1];
+            weights[shift] = weights[shift + 1];
+            shift += 1;
+        }
+        shift = low;
+        while shift + 2 < count {
+            live[shift] = live[shift + 1];
+            weights[shift] = weights[shift + 1];
+            shift += 1;
+        }
+        live[count - 2] = next as u16;
+        weights[count - 2] = merged;
+
         next += 1;
-        remaining -= 1;
+        count -= 1;
     }
 }
 
@@ -196,26 +220,17 @@ fn build_tree(weights: &[u16; SYMBOLS]) -> [Node; NODES] {
     let mut nodes = leaves(weights.iter().map(|weight| u64::from(*weight)));
     merge(&mut nodes);
 
-    // Each node's code is the branch it took at every step from the root down to it. Walking up
-    // yields those in reverse, so the bits go in from the top.
-    for i in 0..NODES - 1 {
-        let mut depth = 0u32;
-        let mut walk = i;
-        while nodes[walk].parent != -1 {
-            depth += 1;
-            walk = nodes[walk].parent as usize;
-        }
+    // Each node's code is the branch it took at every step from the root down to it: its parent's
+    // code plus its own branch at bit `depth - 1`. A parent always has a higher index than its
+    // children, so going from the root's end down finds every parent finished.
+    for i in (0..NODES - 1).rev() {
+        let parent = nodes[i].parent as usize;
+        let depth = nodes[parent].bit_num + 1;
         nodes[i].bit_num = depth;
 
-        let mut code = 0u16;
-        let mut walk = i;
-        let mut bit = depth;
-        while nodes[walk].parent != -1 {
-            bit -= 1;
-            if bit < 16 {
-                code |= u16::from(nodes[walk].index) << bit;
-            }
-            walk = nodes[walk].parent as usize;
+        let mut code = nodes[parent].code;
+        if depth <= 16 {
+            code |= u16::from(nodes[i].index) << (depth - 1);
         }
         nodes[i].code = code;
     }
@@ -371,8 +386,6 @@ pub fn decode(press: &[u8]) -> Result<Vec<u8>, DxaError> {
 
     Ok(out)
 }
-
-
 
 /// A bit writer, MSB-first within each byte - the order the header uses.
 struct BitWriter {

@@ -118,6 +118,7 @@ impl fmt::Debug for Bytes<'_> {
 
 #[cfg(feature = "serde")]
 impl serde::Serialize for Bytes<'_> {
+    #[allow(clippy::single_match_else)]
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
 
@@ -157,7 +158,8 @@ impl<'de> serde::Deserialize<'de> for Bytes<'_> {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                // The hint comes from the input, so it is capped rather than trusted.
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
                 while let Some(byte) = seq.next_element::<u8>()? {
                     out.push(byte);
                 }

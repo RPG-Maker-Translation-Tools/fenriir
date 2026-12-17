@@ -199,13 +199,6 @@ impl Model for crypt::KeyBuf {
         Ok(bytes(py, self.as_slice()))
     }
 }
-record!(
-    crypt::datadecrypt::v3_3::Crypt,
-    V33Crypt,
-    key_bytes,
-    seed_bytes,
-    data_size
-);
 unit_enum!(
     crypt::datadecrypt::v3_5::FileKind,
     FileKind,
@@ -214,8 +207,6 @@ unit_enum!(
     DataBase,
     TileSetData
 );
-record!(crypt::dxarckey::ProKey, ProKey, key, pro_key);
-record!(crypt::dxarckey::v2::Crypt, V2Crypt, key_bytes, seed_bytes, data_size);
 record!(dxa::builder::Dir, Dir, name, attributes, time, children);
 record!(dxa::builder::File, File, name, attributes, time, data);
 record!(
