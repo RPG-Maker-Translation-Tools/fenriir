@@ -104,6 +104,7 @@ fn names_windows_would_turn_into_another_file_are_refused() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "400,000 joins, too slow under Miri")]
 fn safe_join_never_leaves_the_base_whatever_the_name() {
     use std::path::Component;
 
