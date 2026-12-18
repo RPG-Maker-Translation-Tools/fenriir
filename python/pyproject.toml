@@ -14,4 +14,3 @@ classifiers = ["Programming Language :: Python :: Implementation :: CPython"]
 [tool.maturin]
 module-name = "fenriir._native"
 profile = "python-dist"
-locked = true

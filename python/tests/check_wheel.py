@@ -1,10 +1,14 @@
 """Validate the single CI wheel before publishing it as a build artifact."""
 
 import sys
-import tomllib
 from email.parser import BytesParser
 from pathlib import Path
 from zipfile import ZipFile
+
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib  # the wheel job runs on Python 3.10
 
 
 wheel, = map(Path, sys.argv[1:])
