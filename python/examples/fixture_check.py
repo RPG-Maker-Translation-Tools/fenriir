@@ -2,6 +2,7 @@ from pathlib import Path
 import sys
 
 from fenriir import Archive, DataFiles, FileType, Game
+from fenriir._models import CommonEvents, Database, GameDat, Map
 from fenriir.error import DxaError
 from fenriir.game import project_name
 from fenriir.rpg.save import RawSave, Save
@@ -17,14 +18,19 @@ for file in files:
     decoded = file.decoded
     payload = decoded.bytes
     if file.file_type in (FileType.MAP, FileType.COMMON_EVENT):
-        payload = decoded.parse().dump()
+        model = decoded.parse()
+        assert isinstance(model, Map | CommonEvents)
+        payload = model.dump()
     elif file.file_type == FileType.GAME_DAT:
-        payload = decoded.parse().dump(decoded.was_encrypted)
+        game_dat = decoded.parse()
+        assert isinstance(game_dat, GameDat)
+        payload = game_dat.dump(decoded.was_encrypted)
     elif file.file_type == FileType.DATA_BASE:
         project = by_name[project_name(file.name).lower()]
-        model = decoded.parse(project)
-        payload = model.dump_dat(decoded.was_encrypted)
-        if model.dump_project() != project.bytes:
+        database = decoded.parse(project)
+        assert isinstance(database, Database)
+        payload = database.dump_dat(decoded.was_encrypted)
+        if database.dump_project() != project.bytes:
             sys.exit(f"Project mismatch for {file.name}")
     if decoded.encode(payload) != file.raw:
         sys.exit(f"Round trip failed for {file.name}")

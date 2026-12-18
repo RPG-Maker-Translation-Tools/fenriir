@@ -136,5 +136,5 @@
   "rpg.serde_impl.fixed_strings": {"python": "rpg.to_json / from_json", "members": ["deserialize", "serialize"]},
   "wolfx": {"python": "wolfx", "members": ["Cracked", "DECRYPT_BLOB_SIZE", "Dictionary", "MAGIC", "STATIC_BLOB_SIZE", "crack", "data_offset", "decrypt", "decrypt_blob", "fnv1", "static_blob", "validate_checksum"], "skip": ["DECRYPT_BLOB_SIZE", "STATIC_BLOB_SIZE", "data_offset", "decrypt_blob", "fnv1", "static_blob", "validate_checksum"]},
   "wolfx.Cracked": {"python": "wolfx.Cracked", "members": ["data", "data_offset", "key", "magic_int", "magic_str", "payload"]},
-  "wolfx.Dictionary": {"python": "wolfx.Dictionary", "members": ["harvest", "int_values", "keys", "new", "string_values"]}
+  "wolfx.Dictionary": {"python": "wolfx.Dictionary", "members": ["harvest", "harvest_decoded", "int_values", "keys", "new", "string_values"]}
 }

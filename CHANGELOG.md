@@ -11,7 +11,7 @@
 
 - Added `DataFiles::new`, `add`, `add_archive`, `decode_database` and `wolfx_dictionary`, and `game::project_name_bytes`.
 - Added `FileType::parses_alone` and `Magic::encoded`.
-- Added `wolfx::Dictionary::harvest_decoded`, shared by the Rust, C and WASM harvests.
+- Added `wolfx::Dictionary::harvest_decoded`, shared by the Rust, C and WASM harvests, and `Dictionary.harvest_decoded` in Python.
 - Added `game::wolfx_dictionary_of`, which `game::wolfx_dictionary` and the Python binding share.
 - Added `game::is_project_for`, `is_dat_of`, `dat_project_key` and `sibling_is_pro`, shared with the Python binding.
 
@@ -80,6 +80,7 @@
 
 ### WASM
 
+- Added `entryName`, the relative path an entry extracts to, decoded from the archive's code page.
 - Added reading and writing save files.
 - Validated paired `DataBase`/`Project` types in `parseDatabase`/`DataFiles::parse`.
 - Avoided full-list scans on `DataFiles::add`.

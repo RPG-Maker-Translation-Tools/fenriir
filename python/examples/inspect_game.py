@@ -2,6 +2,7 @@ import sys
 from pathlib import Path
 
 from fenriir import DataFiles, FileType, Game
+from fenriir._models import CommonEvents, Database, GameDat, Map
 from fenriir.game import project_name, wolfx_dictionary
 from fenriir.rpg import to_json
 
@@ -20,10 +21,16 @@ for file in files:
     if len(sys.argv) == 3 and file.file_type in (FileType.MAP, FileType.COMMON_EVENT, FileType.GAME_DAT):
         print(file.name, to_json(file.decoded.parse()))
     elif file.file_type == FileType.GAME_DAT:
-        print(file.name, file.decoded.parse().title)
+        game_dat = file.decoded.parse()
+        assert isinstance(game_dat, GameDat)
+        print(file.name, game_dat.title)
     elif file.file_type in (FileType.MAP, FileType.COMMON_EVENT):
-        print(file.name, len(file.decoded.parse().events), "events")
+        model = file.decoded.parse()
+        assert isinstance(model, Map | CommonEvents)
+        print(file.name, len(model.events), "events")
     elif file.file_type == FileType.DATA_BASE:
         project = by_name[project_name(file.name).lower()]
-        print(file.name, len(file.decoded.parse(project).types), "types")
+        database = file.decoded.parse(project)
+        assert isinstance(database, Database)
+        print(file.name, len(database.types), "types")
 print("WolfX keys:", len(wolfx_dictionary(files).keys))

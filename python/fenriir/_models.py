@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import builtins
 from dataclasses import dataclass, field
 from enum import Enum, IntEnum
 
@@ -139,10 +140,11 @@ class FileType(Enum):
 
 @dataclass(slots=True)
 class Magic:
-    bytes: bytes
+    # `bytes` is a field name here, so annotations must use `builtins.bytes` to avoid shadowing.
+    bytes: builtins.bytes
     utf8_index: int
 
-    def encoded(self, is_utf8: bool) -> bytes:
+    def encoded(self, is_utf8: bool) -> builtins.bytes:
         if not is_utf8:
             return self.bytes
         data = bytearray(self.bytes)
@@ -151,7 +153,7 @@ class Magic:
         data[self.utf8_index] = 0x55
         return bytes(data)
 
-    def check(self, data: bytes) -> bool | None:
+    def check(self, data: builtins.bytes) -> bool | None:
         if data.startswith(self.bytes):
             return False
         return True if data.startswith(self.encoded(True)) else None
@@ -822,6 +824,9 @@ class Dictionary:
 
     def harvest(self, commands: list[Command]) -> None:
         return _native.dictionary_harvest(self, commands)
+
+    def harvest_decoded(self, decoded: _native.Decoded) -> None:
+        return _native.dictionary_harvest_decoded(self, decoded)
 
 
 @dataclass(slots=True)

@@ -160,6 +160,7 @@ fn decode_file_falls_back_to_legacy_tileset_when_siblings_are_non_pro() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "writes a temporary file, which Miri isolation refuses")]
 fn read_archive_and_wolfx_dictionary_work() {
     use crate::{
         dxa::{builder::Builder, header::Generation},
@@ -221,6 +222,7 @@ fn read_archive_and_wolfx_dictionary_work() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "writes a temporary file, which Miri isolation refuses")]
 fn read_archive_refuses_a_declared_crypt_version_whose_key_does_not_open_it() {
     use crate::dxa::{builder::Builder, header::Generation};
 

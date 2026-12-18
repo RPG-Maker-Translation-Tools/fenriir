@@ -115,6 +115,7 @@ fn native(m: &Bound<'_, PyModule>) -> PyResult<()> {
         variable_type_values,
         options_wolf,
         dictionary_harvest,
+        dictionary_harvest_decoded,
         file_head_is_directory,
         head_crypt_version,
         head_no_key,

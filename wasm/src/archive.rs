@@ -240,6 +240,13 @@ fn known_key_object(known: &KnownKey) -> JsValue {
 /// - `cryptVersion`: the crypt version the header declared, or 0 when it could not be read;
 /// - `key`: the key that opens the archive - absent for `"needsProKey"`;
 /// - `name`: the built-in key's name, for `"known"`.
+/// The relative path an entry extracts to, decoded from `code_page` (the archive's `charCodeFormat`).
+#[wasm_bindgen(js_name = entryName)]
+#[must_use]
+pub fn entry_name(path: &[u8], code_page: u32) -> String {
+    fenriir::game::entry_name(path, code_page)
+}
+
 #[wasm_bindgen(js_name = detect, unchecked_return_type = "Detected")]
 pub fn detect_archive(input: &[u8], extra_keys: Option<ExtraKeysParam>) -> Result<JsValue> {
     let extra_owned = byte_arrays(extra_keys)?;

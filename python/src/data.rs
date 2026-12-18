@@ -6,6 +6,7 @@
 //! ```
 
 use super::*;
+use crate::coder::Decoded;
 fn field_stub(obj: &Arg<'_>) -> PyResult<rpg::database::Field<'static>> {
     Ok(rpg::database::Field {
         name: rpg::bytes::Bytes::default(),
@@ -99,6 +100,15 @@ pub fn dictionary_harvest(py: Python<'_>, obj: &Arg<'_>, commands: &Arg<'_>) -> 
     let commands = Vec::<rpg::command::Command>::get(commands)?;
     let mut harvested = wolfx::Dictionary::new();
     harvested.harvest(&commands);
+    merge_harvested(py, obj, &harvested)
+}
+#[pyfunction]
+pub fn dictionary_harvest_decoded(py: Python<'_>, obj: &Arg<'_>, decoded: &Decoded) -> PyResult<Object> {
+    let mut harvested = wolfx::Dictionary::new();
+    harvested.harvest_decoded(&decoded.0).checked()?;
+    merge_harvested(py, obj, &harvested)
+}
+fn merge_harvested(py: Python<'_>, obj: &Arg<'_>, harvested: &wolfx::Dictionary) -> PyResult<Object> {
     let keys_obj = obj.getattr("keys")?;
     let keys = keys_obj.cast::<pyo3::types::PySet>()?;
     for key in &harvested.keys {

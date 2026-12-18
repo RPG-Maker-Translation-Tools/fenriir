@@ -2,6 +2,7 @@ from pathlib import Path
 import sys
 
 from fenriir import Archive, Decoded, FileType
+from fenriir._models import Map
 
 if len(sys.argv) != 3:
     sys.exit("usage: basic.py Data.wolf edited.wolf")
@@ -13,6 +14,7 @@ for entry in archive.entries:
         continue
     decoded = Decoded.load(archive.read(entry), FileType.MAP)
     world = decoded.parse()
+    assert isinstance(world, Map)
     if not world.events:
         continue
     world.events[0].name = b"Opening"

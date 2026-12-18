@@ -2,6 +2,7 @@ from argparse import ArgumentParser
 from pathlib import Path
 
 from fenriir import DataFiles, Game
+from fenriir._models import Database
 from fenriir.rpg.save import RawSave, Save
 
 parser = ArgumentParser()
@@ -31,12 +32,12 @@ if args.game:
     files = DataFiles.load(Game.open(args.game)).decode_all()
     data = {file.name: file.decoded for file in files}
     database = data["BasicData/CDataBase.dat"].parse(data["BasicData/CDataBase.project"])
+    assert isinstance(database, Database)
     for variable, named in zip(save.variables.types, database.types):
         for row, (record, _) in enumerate(zip(named.rows, variable.rows)):
             for field, value in variable.values(row):
-                if not isinstance(value, int):
-                    value = value.text.decode(encoding, errors="replace")
-                if value:
+                shown = value if isinstance(value, int) else value.text.decode(encoding, errors="replace")
+                if shown:
                     label = named.fields[field].name if field < len(named.fields) else b""
                     names = (name.decode(encoding, errors="replace") for name in (named.name, record.name, label))
-                    print(*names, value)
+                    print(*names, shown)
