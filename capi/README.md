@@ -4,7 +4,7 @@ C bindings for [`fenriir`](..).
 
 ## Installation
 
-Download the `std` or `nostd` archive for your platform (`fenriir-<target>-<std|nostd>.tar.gz`) from [Releases](https://github.com/RPG-Maker-Translation-Tools/fenriir/releases/latest), or install from the repository root with [cargo-c](https://github.com/lu-zero/cargo-c).
+Download the `std` or `nostd` archive for your platform (`fenriir-<std|nostd>-<target>.tar.gz`) from [Releases](https://github.com/RPG-Maker-Translation-Tools/fenriir/releases/latest), or install from the repository root with [cargo-c](https://github.com/lu-zero/cargo-c).
 
 ```sh
 cargo cinstall --release -p fenriir-capi --prefix=/usr/local
@@ -25,20 +25,9 @@ See the [examples](examples/README.md) and [tests](tests/README.md) for commands
 
 ### Read and rebuild archives
 
-Open the archive with automatic key detection. A null handle signals failure through `FenriirError`.
+Use `fenriir_archive_open` with automatic key detection. A null handle signals failure through `FenriirError`.
 
-```c
-FenriirError error = FENRIIR_ERROR_OK;
-FenriirArchive* archive = fenriir_archive_open(bytes, size, NULL, NULL, 0, &error);
-if (archive) {
-    printf("%zu entries", fenriir_archive_entry_count(archive));
-    fenriir_archive_free(archive);
-} else {
-    puts(fenriir_error_name(error));
-}
-```
-
-Use `fenriir_archive_read` for the entry bytes and `fenriir_archive_rebuild` for edits. Calling `fenriir_builder_finish` consumes the builder even on failure.
+Read the entry bytes with `fenriir_archive_read`. Create a builder with `fenriir_archive_rebuild` and pass the original entry name and edited bytes to `fenriir_builder_replace`. Calling `fenriir_builder_finish` consumes the builder even on failure.
 
 ### Inspect a game and edit records
 

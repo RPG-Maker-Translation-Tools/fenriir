@@ -4,7 +4,7 @@ WebAssembly bindings for [`fenriir`](..).
 
 ## Installation
 
-For browsers, extract `fenriir-wasm.tar.gz` from [Releases](https://github.com/RPG-Maker-Translation-Tools/fenriir/releases/latest) into `wasm/pkg/`. To build either target from the repository root, use [wasm-pack](https://github.com/wasm-bindgen/wasm-pack).
+For browsers, extract `fenriir-web-wasm32-unknown-unknown.tar.gz` from [Releases](https://github.com/RPG-Maker-Translation-Tools/fenriir/releases/latest) into `wasm/pkg/`. To build either target from the repository root, use [wasm-pack](https://github.com/wasm-bindgen/wasm-pack).
 
 ```sh
 wasm-pack build wasm --release --target web
@@ -24,26 +24,19 @@ See the [examples](examples/README.md) and [tests](tests/README.md) for commands
 
 Read entries by index. Use the original byte path for replacements, since `pathLossy` can lose characters.
 
-```js
-const archive = new api.Archive(bytes);
-try {
-    for (const entry of archive.entries()) console.log(entry.pathLossy);
-} finally {
-    archive.free();
-}
-```
-
 `archive.rebuild()` creates a builder. Its `finish()` consumes it and returns the rebuilt bytes. Catch `FenriirError` by its `code` instead of parsing the message.
 
 ### Inspect a game and edit records
 
-Supply the archive bytes to `Archive` and collect game records in `DataFiles`. [Inspect the game](examples/inspect.mjs) before [replacing an entry](examples/repack.mjs).
+`Archive` accepts bytes. Use `DataFiles` to collect game records. [Inspect the game](examples/inspect.mjs) before [replacing an entry](examples/repack.mjs).
 
-Keep the `Decoded` object to restore the original encoding. For saves, edit the object returned by `parseSave` and pass it to `dumpSave`. See [editing the title](examples/edit_title.mjs) and [reading a save](examples/save.mjs).
+Keep the `Decoded` object to restore the original encoding. Set the `wasEncrypted` option of `dump` to `decoded.wasEncrypted` when saving a [map edit](examples/basic.mjs). For saves, edit the object returned by `parseSave` and pass it to `dumpSave`. See [editing the title](examples/edit_title.mjs) and [reading a save](examples/save.mjs).
 
 ### Open protected files
 
 Use `proDxarcKey` with a [Pro carrier](examples/pro.mjs). [WolfX assets](examples/wolfx.mjs) use a dictionary built from game data.
+
+The API is documented on its declarations in the generated `fenriir_wasm.d.ts`.
 
 ## License
 

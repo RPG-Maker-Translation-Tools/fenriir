@@ -2,8 +2,7 @@
 
 ### Breaking
 
-- C API: Removed the internal building blocks: LZSS, Huffman, LZ4, CRC32, DXA key derivation, the Wolf 2.x cipher, SHA-512, the random number generators and the `.wolfx` helpers (`fnv1`, static and decrypt blobs, data offset, checksum). The Rust crate keeps them.
-- WASM: Removed the internal building blocks: LZSS, Huffman, LZ4, CRC32, DXA key derivation, the Wolf 2.x cipher, SHA-512, the random number generators and the `.wolfx` helpers (`fnv1`, static and decrypt blobs, data offset, checksum). The Rust crate keeps them.
+- C API: Removed the internal building blocks: LZSS, Huffman, LZ4, CRC32, DXA key derivation, the Wolf 2.x cipher, SHA-512, the random number generators and the `.wolfx` helpers (`fnv1`, static and decrypt blobs, data offset, checksum).
 - Python: Replaced `game.decode_file(files, index)` with `DataFiles.decode(index)`, which no longer rebuilds the file list on every call.
 - C API: `FenriirBuffer` has a `capacity` field. Leave it as returned and pass the whole struct to `fenriir_buffer_free`. Buffers are no longer copied to shrink them.
 

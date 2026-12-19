@@ -56,11 +56,11 @@ jobs:
 
           | Archive | Contents |
           | --- | --- |
-          | `fenriir-x86_64-unknown-linux-gnu-std.tar.gz` | Linux x86_64 C library with `std`: `libfenriir.so`, `libfenriir.a`, `include/fenriir/fenriir.h` |
-          | `fenriir-x86_64-unknown-linux-gnu-nostd.tar.gz` | The same Linux C library without `std` |
-          | `fenriir-x86_64-pc-windows-msvc-std.tar.gz` | Windows x86_64 C library with `std`: `fenriir.dll`, `fenriir.dll.lib`, `fenriir.lib`, `fenriir.pdb`, header |
-          | `fenriir-x86_64-pc-windows-msvc-nostd.tar.gz` | The same Windows C library without `std` |
-          | `fenriir-wasm.tar.gz` | Wasm package for `--target web` |
+          | `fenriir-std-x86_64-unknown-linux-gnu.tar.gz` | Linux x86_64 C library with `std`: `libfenriir.so`, `libfenriir.a`, `include/fenriir/fenriir.h` |
+          | `fenriir-nostd-x86_64-unknown-linux-gnu.tar.gz` | The same Linux C library without `std` |
+          | `fenriir-std-x86_64-pc-windows-msvc.tar.gz` | Windows x86_64 C library with `std`: `fenriir.dll`, `fenriir.dll.lib`, `fenriir.lib`, `fenriir.pdb`, header |
+          | `fenriir-nostd-x86_64-pc-windows-msvc.tar.gz` | The same Windows C library without `std` |
+          | `fenriir-web-wasm32-unknown-unknown.tar.gz` | Wasm package for `--target web` |
           | `*cp310-abi3-win_amd64.whl` | Standard CPython 3.10+, Windows x86-64 |
           | `*cp310-abi3-manylinux_2_28_x86_64.whl` | Standard CPython 3.10+, Linux x86-64, glibc 2.28+ |
           | `*cp310-abi3-musllinux_1_2_x86_64.whl` | Standard CPython 3.10+, Linux x86-64, musl 1.2+ |

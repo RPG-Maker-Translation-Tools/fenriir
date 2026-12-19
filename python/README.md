@@ -23,28 +23,27 @@ See the [examples](examples/README.md) and [tests](tests/README.md) for commands
 
 [Inspect a game](examples/inspect_game.py), [extract archives](examples/unpack.py) or [replace an entry](examples/repack.py).
 
-- `Archive.open(data)` detects the key. Supply `key=...` for an explicit key or `extra_keys=[...]` to extend detection. The detection result is a `KnownKey`, custom key bytes or a version number when a carrier is required. Explicit opens have `detected = None`.
-- Entry names and paths retain their code-page bytes. Entries keep the archive alive. Read lazily with `archive.read(entry)` or `archive.read_raw(entry)`.
-- Start fresh with `Builder(Generation.V8)`. Methods `key` and `crypt_version` configure it in place. `replace` reports whether the file existed. `set_meta` updates attributes and timestamps by path.
-- **Assign edited snapshots back** to `builder.options` and `builder.root`. For example, use `root = builder.root`, edit `root.children`, then set `builder.root = root`. This copies the whole tree. Prefer path operations for individual changes. Calling `finish()` consumes the builder even if encoding fails.
-- `Game.open(path)` discovers a game. `Game.read_archive`, `game.extract_all` and `DataFiles.load(game)` use the core's filesystem and carrier handling. Use a new output directory to keep original files intact.
+Archive paths retain their original encoding. Entries keep the archive alive. `Archive.open` detects the key unless you supply one.
+
+Assign edited snapshots back to `builder.options` and `builder.root`. Prefer path operations for individual changes to avoid copying the tree. `finish()` consumes the builder even on failure.
+
+Use a new output directory when extracting a game to keep the originals intact.
 
 ### Editing records
 
 [Edit a title](examples/edit_title.py) or [read a save](examples/save.py).
 
-Models are slotted dataclasses with ordinary mutable lists. A parsed model owns its data. Edits to nested records reach the parent immediately. Parsing materializes all records, so keep a `Decoded` handle when only the payload is needed. A copied Python `bytes` result stays valid independently of its source.
+Nested edits to parsed records take effect immediately. Decode byte strings with the game's encoding. Save strings expose both `.raw` and `.text`. Setting `.text` adds the trailing zero.
 
-- Strings in game files are bytes. Decode them explicitly using the game's encoding. Save `Text16` and `Text32` expose both `.raw` and `.text`. Setting `.text` adds the trailing zero.
-- After changing the length of strings in Game.dat, call `record.fix_up(decoded.was_encrypted)` before `record.dump(decoded.was_encrypted)`.
-- Load a database and project separately. Pass `dat.proj_key` when loading the project. Use `dat.parse(project)`, then encode each output with its original handle using `dump_dat(dat.was_encrypted)` and `dump_project()`.
-- `DataFile.from_decoded(decoded)` exposes the payload, prefix and ordered encoding steps for low-level edits. An empty list means plain encoding.
-- Use `fenriir.rpg.to_json(model)` and `from_json(type(model), text)` for Serde-compatible records. JSON follows the Rust representation of bytes as UTF-8 strings or numeric arrays. `rpg.command.command_info` returns the core's command listing as JSON.
-- Domain failures raise subclasses of `fenriir.error.FenriirError` with `.kind` and variant-specific fields. `GameError` also carries a path and chains the source exception. Argument and index errors use Python's built-in exceptions.
+Keep the original `Decoded` handle to restore the encoding. After changing string lengths in Game.dat, call `record.fix_up(decoded.was_encrypted)` before dumping. For a database and project pair, load the project with `dat.proj_key` and encode each file with its own handle.
+
+Domain failures raise `FenriirError` subclasses with a `.kind` and variant-specific fields. `GameError` also carries the path and chains the underlying exception.
 
 ### Open protected files
 
 [Derive a Pro key](examples/pro.py) from a carrier or [decode WolfX assets](examples/wolfx.py) with a game dictionary.
+
+See the [typed package](fenriir/) and [native declarations](fenriir/_native.pyi) for the full API.
 
 ## License
 
