@@ -1,20 +1,3 @@
-//! Wolf's own ciphers, checked by what they must satisfy rather than against another program's
-//! output: they are streams, so applying one twice is the identity, and a stream is the same
-//! stream however the data is cut up.
-//!
-//! These are Wolf's variants - the AES and ChaCha20 here match no published test vector - so there
-//! is nothing outside Wolf to compare them to. What shows they are right is a real game decoding
-//! and re-encoding to its own bytes: `tests/real_game.rs` runs that over whatever games
-//! `FENRIIR_TEST_GAME` names.
-
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
-#![allow(
-    clippy::cast_possible_wrap,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 use fenriir::crypt::{aes, chacha20, customrng::RngData, datadecrypt, dxarckey, keystream, protkey, sha512};
 
 /// A deterministic filler: `len` bytes of a small LCG started at `seed`.
@@ -27,8 +10,6 @@ fn fill(len: usize, seed: u32) -> Vec<u8> {
         })
         .collect()
 }
-
-// ------------------------------------------------------------------- aes
 
 const AES_VERSIONS: [u16; 3] = [0x14B, 0x3F2, 0x15E];
 
@@ -76,8 +57,6 @@ fn aes_ctr_is_the_same_stream_however_it_is_cut() {
     }
 }
 
-// -------------------------------------------------------------- chacha20
-
 fn chacha() -> chacha20::Cipher {
     let key: [u8; chacha20::KEY_SIZE] = fill(chacha20::KEY_SIZE, 0xC0_FFEE).try_into().unwrap();
     let nonce: [u8; chacha20::NONCE_SIZE] = fill(chacha20::NONCE_SIZE, 0xBEEF).try_into().unwrap();
@@ -114,8 +93,6 @@ fn chacha20_can_be_entered_anywhere() {
         assert_eq!(whole, pieces, "cut at {cut}");
     }
 }
-
-// ------------------------------------------------------------- keystream
 
 /// The `(crypt_version, other, with_pro_key)` cases keys are made for.
 const KEY_CASES: [(u16, bool, bool); 6] = [
@@ -183,8 +160,6 @@ fn the_archive_keystream_is_the_same_stream_however_it_is_cut() {
     }
 }
 
-// ----------------------------------------------------------- datadecrypt
-
 #[test]
 fn the_wolf_3_3_stream_is_its_own_inverse() {
     for seed in [0u32, 1, 0xDEAD_BEEF] {
@@ -213,8 +188,6 @@ fn dyn_salt_rejects_short_input() {
     assert!(sha512::calc_dyn_salt(&[0; 0x11]).is_some());
 }
 
-// -------------------------------------------------------------- dxarckey
-
 #[test]
 fn the_chacha_archive_key_depends_on_the_size_alone() {
     let key = dxarckey::cc2::calc_key(4096);
@@ -237,8 +210,6 @@ fn pro_key_splits_at_the_nul() {
     assert!(!split.key.contains(&0));
     assert_eq!(split.pro_key.unwrap()[..], buf[split.key.len() + 1..]);
 }
-
-// --------------------------------------------------------------- protkey
 
 #[test]
 fn protkey_finds_nothing_in_random_data() {

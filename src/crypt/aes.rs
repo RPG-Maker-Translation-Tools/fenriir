@@ -1,12 +1,24 @@
-//! Wolf's AES-128-CTR.
+//! Transform a buffer with Wolf's variant of AES-CTR.
 //!
-//! Everything except the key schedule is stock AES-128 in counter mode (the C++ is derived from
-//! [tiny-AES-c]). The key schedule is **not** standard: in the `i % Nk == 0` branch, three of the
-//! four `RotWord`ed bytes are mangled after the S-box lookup - `>> 4`, bitwise not, and a rotate
-//! right by 7 - so a stock AES implementation will not interoperate. That is the whole reason
-//! this is hand-written instead of pulling in `aes`.
+//! Initialize a [`round_key`] with [`init_aes128`] using the archive password, Pro key and
+//! crypt version. [`ctr_xcrypt`] advances the counter, so restart from the initial state to
+//! undo it.
 //!
-//! [tiny-AES-c]: https://github.com/kokke/tiny-AES-c
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
+//! For whole files, use [`Decoded::load`](crate::rpg::coder::Decoded::load) and [`dxa::detect::open`](crate::dxa::detect::open).
+//!
+//! ```
+//! use fenriir::crypt::aes;
+//!
+//! let mut initial = aes::round_key();
+//! aes::init_aes128(&mut initial, b"examplepassword", &[1, 2, 3, 4], 1010);
+//! let mut data = *b"example";
+//! let mut state = initial;
+//! aes::ctr_xcrypt(&mut data, &mut state);
+//! aes::ctr_xcrypt(&mut data, &mut initial);
+//! assert_eq!(&data, b"example");
+//! ```
 
 use crate::crypt::is_v35;
 

@@ -1,18 +1,24 @@
 //! Bytes crossing the boundary: library-owned buffers, caller input, and failure reporting.
+//!
+//! ```c
+//! FenriirBuffer raw = fenriir_archive_read(archive, index, &error);
+//! if (raw.data) fwrite(raw.data, 1, raw.len, output);
+//! fenriir_buffer_free(raw);
+//! ```
 
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-use crate::error::{FenriirError, describe, remember};
-use alloc::{boxed::Box, vec::Vec};
-use core::{fmt::Display, ptr, slice};
+use crate::error::FenriirError;
+#[cfg(feature = "std")]
+use crate::error::remember;
+use alloc::vec::Vec;
+use core::{fmt::Display, mem::ManuallyDrop, ptr, slice};
 
 /// A run of bytes this library allocated.
 #[repr(C)]
 pub struct FenriirBuffer {
     pub data: *mut u8,
     pub len: usize,
+    /// Allocation size, for [`fenriir_buffer_free`]. Leave it as returned.
+    pub capacity: usize,
 }
 
 impl FenriirBuffer {
@@ -20,32 +26,28 @@ impl FenriirBuffer {
         Self {
             data: ptr::null_mut(),
             len: 0,
+            capacity: 0,
         }
     }
 
+    /// Keeps the Vec's own allocation: shrinking it first would copy a buffer that grew by doubling.
     pub(crate) fn from_vec(bytes: Vec<u8>) -> Self {
-        let boxed = bytes.into_boxed_slice();
-        let len = boxed.len();
+        let mut bytes = ManuallyDrop::new(bytes);
         Self {
-            data: Box::into_raw(boxed).cast::<u8>(),
-            len,
+            data: bytes.as_mut_ptr(),
+            len: bytes.len(),
+            capacity: bytes.capacity(),
         }
     }
 }
 
 /// Free a buffer this library handed out. A null `data` is accepted and ignored.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_buffer_free(buffer: FenriirBuffer) {
     if !buffer.data.is_null() {
-        // SAFETY: every non-null buffer came from `FenriirBuffer::from_vec`, which built it out
-        // of a boxed slice of exactly `len` bytes.
-        drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(buffer.data, buffer.len)) });
+        // SAFETY: every non-null buffer came from `FenriirBuffer::from_vec`, which split a Vec into
+        // exactly these three parts.
+        drop(unsafe { Vec::from_raw_parts(buffer.data, buffer.len, buffer.capacity) });
     }
 }
 
@@ -58,25 +60,29 @@ fn write_error(out: *mut FenriirError, error: FenriirError) {
 }
 
 /// Report a failure that has no Rust error behind it, and hand back the value the caller gets.
-pub(crate) fn fail<T>(out: *mut FenriirError, error: FenriirError, value: T) -> T {
-    remember(alloc::string::String::from(error.name().to_str().unwrap_or("error")));
+pub fn fail<T>(out: *mut FenriirError, error: FenriirError, value: T) -> T {
+    #[cfg(feature = "std")]
+    remember(&error.name().to_string_lossy());
     write_error(out, error);
     value
 }
 
 /// Report a failure caused by `source`, keeping its text for `fenriir_last_error_message`.
-pub(crate) fn fail_with<T>(out: *mut FenriirError, error: FenriirError, source: &impl Display, value: T) -> T {
-    remember(describe(source));
+pub fn fail_with<T>(out: *mut FenriirError, error: FenriirError, source: &impl Display, value: T) -> T {
+    #[cfg(feature = "std")]
+    remember(source);
+    #[cfg(not(feature = "std"))]
+    let _ = source;
     write_error(out, error);
     value
 }
 
-pub(crate) fn succeed(out: *mut FenriirError) {
+pub fn succeed(out: *mut FenriirError) {
     write_error(out, FenriirError::Ok);
 }
 
 /// Borrow a caller's buffer, or report a null argument.
-pub(crate) unsafe fn input<'a>(bytes: *const u8, len: usize, error: *mut FenriirError) -> Option<&'a [u8]> {
+pub unsafe fn input<'a>(bytes: *const u8, len: usize, error: *mut FenriirError) -> Option<&'a [u8]> {
     if bytes.is_null() {
         fail(error, FenriirError::NullArgument, ());
         return None;
@@ -86,7 +92,7 @@ pub(crate) unsafe fn input<'a>(bytes: *const u8, len: usize, error: *mut Fenriir
 }
 
 /// Borrow a caller's buffer where empty is fine: null with a zero length is an empty slice.
-pub(crate) unsafe fn optional_input<'a>(bytes: *const u8, len: usize, error: *mut FenriirError) -> Option<&'a [u8]> {
+pub unsafe fn optional_input<'a>(bytes: *const u8, len: usize, error: *mut FenriirError) -> Option<&'a [u8]> {
     if bytes.is_null() && len == 0 {
         return Some(&[]);
     }
@@ -94,7 +100,7 @@ pub(crate) unsafe fn optional_input<'a>(bytes: *const u8, len: usize, error: *mu
 }
 
 /// Hand a result to the caller: its bytes on success, an empty buffer and the error otherwise.
-pub(crate) fn buffer_result<E>(out: *mut FenriirError, result: Result<Vec<u8>, E>) -> FenriirBuffer
+pub fn buffer_result<E>(out: *mut FenriirError, result: Result<Vec<u8>, E>) -> FenriirBuffer
 where
     E: Display,
     for<'a> FenriirError: From<&'a E>,
@@ -108,8 +114,8 @@ where
     }
 }
 
-/// Write a borrowed run of bytes into two out-parameters, the way every accessor here does.
-pub(crate) fn lend(bytes: &[u8], out_len: *mut usize) -> *const u8 {
+/// Lend a borrowed run of bytes: return its pointer and write its length to `out_len`, when non-null.
+pub fn lend(bytes: &[u8], out_len: *mut usize) -> *const u8 {
     if !out_len.is_null() {
         // SAFETY: checked non-null; the caller promises it is writable.
         unsafe { *out_len = bytes.len() };

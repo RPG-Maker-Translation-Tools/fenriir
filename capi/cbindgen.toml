@@ -10,6 +10,14 @@ tab_width = 4
 braces = "SameLine"
 no_includes = true
 sys_includes = ["stdbool.h", "stddef.h", "stdint.h"]
+header = """
+/*
+ * Safety contract shared by every function: each pointer argument must be valid for the access its type and any
+ * paired length imply (null only where a function says so); a handle must come from its matching constructor and not
+ * yet be freed; `error`, when non-null, must point to a writable FenriirError. A borrowed pointer stays valid only
+ * while its handle lives.
+ */
+"""
 after_includes = """
 #ifndef FENRIIR_NO_STD
 #define FENRIIR_STD
@@ -35,7 +43,6 @@ prefix_with_name = true
 [export]
 include = [
     "FenriirFileType",
-    "FenriirRngKind",
     "FenriirStepKind",
     "FenriirUnprotectKind",
 ]

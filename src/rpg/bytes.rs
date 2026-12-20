@@ -1,15 +1,16 @@
-//! A run of raw bytes out of a Wolf file.
+//! Read and replace text in its original encoding.
 //!
-//! Wolf's text is bytes in whatever code page the game was authored in - Shift-JIS for 2.x, UTF-8
-//! for 3.x - and this crate never transcodes it. [`Bytes`] is what every text field in the data
-//! model holds: it borrows out of the decoded file when it was parsed from one, and owns its
-//! bytes when it came from anywhere else, which is what lets the same types be both zero-copy on
-//! the way in and deserializable on the way back.
+//! [`Bytes::as_str`] checks UTF-8. For Shift-JIS, decode [`Bytes::as_slice`] with the game's
+//! code page. Use [`Bytes::borrowed`] for literals and [`Bytes::owned`] for generated text.
 //!
-//! It serialises as a **string when the bytes are valid UTF-8 and a list of numbers otherwise**,
-//! so a Wolf 3.x game gives readable JSON while a Shift-JIS one still round-trips exactly.
-//! Deserialization accepts either form, plus a byte string from a binary format, and always
-//! produces owned bytes - see the note on its impl.
+//! ```
+//! use fenriir::rpg::bytes::Bytes;
+//!
+//! let title = Bytes::borrowed(b"Opening");
+//! assert_eq!(title.as_str(), Some("Opening"));
+//! let name = Bytes::owned(format!("Map {}", 3).into_bytes());
+//! assert_eq!(name.as_slice(), b"Map 3");
+//! ```
 
 use alloc::{borrow::Cow, vec::Vec};
 use core::{fmt, ops::Deref};
@@ -117,6 +118,7 @@ impl fmt::Debug for Bytes<'_> {
 
 #[cfg(feature = "serde")]
 impl serde::Serialize for Bytes<'_> {
+    #[allow(clippy::single_match_else)]
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
 
@@ -156,7 +158,8 @@ impl<'de> serde::Deserialize<'de> for Bytes<'_> {
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+                // The hint comes from the input, so it is capped rather than trusted.
+                let mut out = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(4096));
                 while let Some(byte) = seq.next_element::<u8>()? {
                     out.push(byte);
                 }

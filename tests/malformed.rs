@@ -1,9 +1,3 @@
-//! Regression tests for what fuzzing (`fuzz/`) found: input that used to panic, overflow or try to
-//! allocate gigabytes, and must be an error instead.
-#![allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 #![cfg(feature = "std")]
 
 use fenriir::{
@@ -343,7 +337,7 @@ fn builder_insert_rejects_overlong_path() {
 
 #[test]
 fn builder_insert_rejects_excessive_directory_depth() {
-    // Directory tree too deep (> MAX_DEPTH = 128) rejected by Builder::insert
+    // Directory tree too deep (> MAX_DEPTH = 256) rejected by Builder::insert
     let mut deep_builder = Builder::new(Generation::V8).options(Options {
         press: false,
         no_key: true,
@@ -427,5 +421,353 @@ fn a_database_that_reads_writes_back() {
     match Database::parse(&mut dat.cursor(), &mut project.cursor(), dat.was_encrypted()) {
         Ok(database) => database.validate().unwrap(),
         Err(err) => assert!(matches!(err, WolfError::Malformed { .. }), "{err}"),
+    }
+}
+
+#[test]
+fn pro_cc2_carrier_shorter_than_header_is_rejected() {
+    let mut short = [0xF1u8; 10];
+    assert!(matches!(
+        pro::dxarc_key(&mut short),
+        Err(fenriir::error::ProError::CarrierTooSmall)
+    ));
+}
+
+#[test]
+fn lz4_compress_bound_returns_zero_on_overflow() {
+    assert_eq!(fenriir::rpg::lz4::compress_bound(usize::MAX), 0);
+}
+
+#[test]
+fn wolf_v31_truncated_key_block_is_rejected() {
+    // 0x00 indicator + Wolf 3.1 marker bytes at [1]=0x50, [5]=0x54, [7]=0x4B.
+    let mut bad_zero = vec![0x00, 0x50, 0, 0, 0, 0x54, 0, 0x4B, 0];
+    // size == 0 at offset 5 (Note: 5..9 is [0x54, 0, 0x4B, 0] -> huge size > len).
+    assert!(matches!(
+        Decoded::load(&bad_zero, FileType::TileSetData, None),
+        Err(WolfError::Truncated { .. })
+    ));
+
+    // Also test a size that overflows or runs past EOF.
+    bad_zero.extend_from_slice(&[0u8; 4]);
+    assert!(matches!(
+        Decoded::load(&bad_zero, FileType::TileSetData, None),
+        Err(WolfError::Truncated { .. })
+    ));
+}
+
+#[test]
+fn short_v2_0_encoding_header_errors_instead_of_panicking() {
+    use fenriir::rpg::{
+        coder::{Encoding, Step},
+        encoder::DataFile,
+    };
+
+    let enc = Encoding::from_steps(vec![Step::V2_0 {
+        header: Vec::new(),
+        seed_indices: [0, 3, 9],
+    }]);
+    let file = DataFile::new(b"payload".to_vec(), enc);
+    assert!(matches!(file.finish(), Err(WolfError::Truncated { .. })));
+}
+
+#[test]
+fn dxa_v1_rebuild_stays_uncompressed_and_reads_back() {
+    let payload = vec![b'A'; 512];
+
+    // Build a raw v1 archive by hand (version=1, 24-byte header, 40-byte FileHead, no press_data_size).
+    let mut v1 = Vec::new();
+    let name_table: Vec<u8> = {
+        let mut t = Vec::new();
+        // root dir name (empty): len=0, parity=0, 4-byte NUL
+        t.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0]);
+        // file name "a.txt": len=2 (8 bytes padded)
+        t.extend_from_slice(&2u16.to_le_bytes());
+        t.extend_from_slice(&0u16.to_le_bytes());
+        t.extend_from_slice(b"A.TXT\0\0\0");
+        t.extend_from_slice(b"a.txt\0\0\0");
+        t
+    };
+    let file_table: Vec<u8> = {
+        let mut t = Vec::new();
+        // Dir entry (40 bytes): name_addr=0, attr=0x10, time=24B, data_addr=0, data_size=0
+        t.extend_from_slice(&0u32.to_le_bytes());
+        t.extend_from_slice(&0x10u32.to_le_bytes());
+        t.extend_from_slice(&[0u8; 24]);
+        t.extend_from_slice(&0u32.to_le_bytes());
+        t.extend_from_slice(&0u32.to_le_bytes());
+        // File entry (40 bytes): name_addr=8, attr=0x20, time=24B, data_addr=0, data_size=512
+        t.extend_from_slice(&8u32.to_le_bytes());
+        t.extend_from_slice(&0x20u32.to_le_bytes());
+        t.extend_from_slice(&[0u8; 24]);
+        t.extend_from_slice(&0u32.to_le_bytes());
+        t.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        t
+    };
+    let dir_table: Vec<u8> = {
+        let mut t = Vec::new();
+        t.extend_from_slice(&0u32.to_le_bytes()); // dir_addr
+        t.extend_from_slice(&u32::MAX.to_le_bytes()); // parent
+        t.extend_from_slice(&1u32.to_le_bytes()); // file_num
+        t.extend_from_slice(&40u32.to_le_bytes()); // file_head_addr
+        t
+    };
+    let head_size = (name_table.len() + file_table.len() + dir_table.len()) as u32;
+    let data_start = 24u32;
+    let head_start = data_start + payload.len() as u32;
+    v1.extend_from_slice(b"DX");
+    v1.extend_from_slice(&1u16.to_le_bytes()); // version 1
+    v1.extend_from_slice(&head_size.to_le_bytes());
+    v1.extend_from_slice(&data_start.to_le_bytes());
+    v1.extend_from_slice(&head_start.to_le_bytes());
+    v1.extend_from_slice(&(name_table.len() as u32).to_le_bytes());
+    v1.extend_from_slice(&((name_table.len() + file_table.len()) as u32).to_le_bytes());
+    v1.extend_from_slice(&payload);
+    v1.extend_from_slice(&name_table);
+    v1.extend_from_slice(&file_table);
+    v1.extend_from_slice(&dir_table);
+
+    // DXA v1-v4 XOR at file offset with the 12-byte key derived from the key string.
+    let key = fenriir::dxa::key::create_v5(b"");
+    fenriir::dxa::key::apply(&mut v1, &key, 0);
+
+    let opened = Archive::open(&v1, b"").unwrap();
+    assert_eq!(opened.version(), 1);
+    assert_eq!(opened.read(&opened.entries()[0]).unwrap(), payload);
+
+    let rebuilt = opened
+        .rebuild()
+        .unwrap()
+        .options(Options {
+            press: true,
+            ..Options::wolf()
+        })
+        .finish()
+        .unwrap();
+    let reopened = Archive::open(&rebuilt, b"").unwrap();
+    assert_eq!(reopened.read(&reopened.entries()[0]).unwrap(), payload);
+}
+
+#[test]
+fn common_event_by_name_displayed_text_handles_two_and_three_strings() {
+    use fenriir::rpg::command::{Command, CommandKind};
+
+    let mut cmd = Command {
+        kind: CommandKind::CommonEventByName,
+        indent: 0,
+        args: Vec::new(),
+        string_args: vec![Bytes::borrowed(b"ev"), Bytes::borrowed(b"arg1")],
+        move_route: None,
+        terminator: 0,
+        v35_unknown: Bytes::default(),
+    };
+    assert_eq!(cmd.displayed_text(), vec![b"arg1".as_slice()]);
+    assert_eq!(cmd.displayed_text_mut().len(), 1);
+
+    cmd.string_args.push(Bytes::borrowed(b"arg2"));
+    assert_eq!(cmd.displayed_text(), vec![b"arg1".as_slice(), b"arg2".as_slice()]);
+    assert_eq!(cmd.displayed_text_mut().len(), 2);
+}
+
+#[test]
+fn plain_utf8_files_report_is_utf8_and_sysdatabasebasic_project_is_ignored() {
+    assert_eq!(fenriir::game::classify("BasicData/SysDataBaseBasic.project"), None);
+
+    let map = Map {
+        is_utf8: true,
+        legacy: false,
+        version: 0x64,
+        unknown2: 0,
+        unknown3: Bytes::borrowed(b""),
+        tileset_id: 0,
+        width: 1,
+        height: 1,
+        unknown4: None,
+        layers: 3,
+        tiles: Bytes::borrowed(&[]),
+        events: Vec::new(),
+    };
+    map.validate().unwrap();
+    let bytes = map.dump();
+    let decoded = Decoded::load(&bytes, FileType::Map, None).unwrap();
+    assert!(decoded.is_utf8());
+
+    // legacy + is_utf8 is rejected.
+    let mut bad_map = map;
+    bad_map.legacy = true;
+    assert!(bad_map.validate().is_err());
+}
+
+#[test]
+fn chacha20_apply_at_carries_counter_into_state13() {
+    use fenriir::crypt::chacha20::Cipher;
+
+    let key = [0x42u8; 32];
+    let nonce = [0x11u8; 12];
+    // Position at block u32::MAX (since initial counter is 1, adding u32::MAX wraps state[12] to 0 and carries 1 into state[13]).
+    let pos = u64::from(u32::MAX) * 64;
+    let mut buf1 = [0u8; 64];
+    Cipher::new(&key, &nonce).apply_at(pos, &mut buf1);
+
+    // Compare against applying at pos - 64 for 128 bytes (second block crosses the wrap via block_next).
+    let mut buf2 = [0u8; 128];
+    Cipher::new(&key, &nonce).apply_at(pos - 64, &mut buf2);
+    assert_eq!(&buf1[..], &buf2[64..]);
+}
+
+#[test]
+fn parse_rejects_legacy_utf8_map_and_common_events() {
+    use fenriir::rpg::common_events::CommonEvents;
+
+    let legacy_map = Map {
+        is_utf8: false,
+        legacy: true,
+        version: 0x64,
+        unknown2: 0,
+        unknown3: Bytes::default(),
+        tileset_id: 0,
+        width: 1,
+        height: 1,
+        unknown4: None,
+        layers: 3,
+        tiles: Bytes::from(vec![0u8; 12]),
+        events: Vec::new(),
+    };
+    let dumped_map = legacy_map.dump();
+    assert!(Map::parse(&mut Cursor::new(&dumped_map, true)).is_err());
+
+    let legacy_ce = CommonEvents {
+        is_utf8: false,
+        legacy: true,
+        version: 0x8F,
+        events: Vec::new(),
+        terminator: 0x8F,
+    };
+    let dumped_ce = legacy_ce.dump();
+    assert!(CommonEvents::parse(&mut Cursor::new(&dumped_ce, true)).is_err());
+}
+
+#[test]
+fn parse_rejects_legacy_common_event_oversized_modern_tail() {
+    use fenriir::rpg::common_events::CommonEvents;
+
+    let mut raw = Vec::new();
+    raw.push(0x8F); // version (no magic => legacy)
+    raw.extend_from_slice(&1u32.to_le_bytes()); // 1 event
+    raw.push(0x8E); // HEADER_INDICATOR
+    raw.extend_from_slice(&0u32.to_le_bytes()); // id
+    raw.extend_from_slice(&0u32.to_le_bytes()); // unknown1
+    raw.extend_from_slice(&[0u8; 7]); // unknown2
+    raw.extend_from_slice(&[1, 0, 0, 0, 0]); // name ""
+    raw.extend_from_slice(&0u32.to_le_bytes()); // 0 commands
+    raw.extend_from_slice(&[1, 0, 0, 0, 0]); // unknown11 ""
+    raw.extend_from_slice(&[1, 0, 0, 0, 0]); // description ""
+    raw.push(0x8F); // DATA_INDICATOR
+    raw.extend_from_slice(&0u32.to_le_bytes()); // unknown3
+    raw.extend_from_slice(&0u32.to_le_bytes()); // unknown4
+    raw.extend_from_slice(&0u32.to_le_bytes()); // unknown5
+    raw.extend_from_slice(&0u32.to_le_bytes()); // unknown6
+    // unknown7 with count=8 (36 bytes), followed by 0x90 (MODERN_BLOCK_INDICATOR) inside unknown8[0]
+    raw.extend_from_slice(&8u32.to_le_bytes());
+    raw.extend_from_slice(&[0u8; 25]);
+    raw.extend_from_slice(&4u32.to_le_bytes()); // unknown8[0] length = 4 (spans bytes 33..37)
+    raw.extend_from_slice(&[0u8; 3]);
+    raw.push(0x90);
+    for _ in 0..99 {
+        raw.extend_from_slice(&[1, 0, 0, 0, 0]);
+    }
+    raw.push(0x91); // TAIL_INDICATOR
+    raw.extend_from_slice(&[1, 0, 0, 0, 0]); // unknown9
+    raw.push(0x91); // TAIL_INDICATOR (no extra)
+    raw.push(0x8F); // file terminator
+
+    assert!(CommonEvents::parse(&mut Cursor::new(&raw, false)).is_err());
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "builds megabytes of paths")]
+fn many_records_cannot_share_one_long_name() {
+    use fenriir::dxa::{
+        header::{ATTRIBUTE_DIRECTORY, Directory, FLAG_NO_KEY, FileHead, Head, write_name},
+        huffman, lzss,
+    };
+
+    const RECORDS: u64 = 17_000;
+    let generation = Generation::V8;
+    let mut names = Vec::new();
+    write_name(&mut names, &[], &[]);
+    let long_at = names.len() as u64;
+    write_name(&mut names, &[b'a'; 4092], &[b'A'; 4092]);
+    let record = |name_address, attributes| {
+        FileHead {
+            name_address,
+            attributes,
+            data_address: 0,
+            data_size: 0,
+            time: [0; 3],
+            press_data_size: None,
+            huff_press_data_size: None,
+        }
+        .write(generation, 8)
+    };
+    let mut files = record(0, ATTRIBUTE_DIRECTORY);
+    let first = files.len() as u64;
+    for _ in 0..RECORDS {
+        files.extend(record(long_at, 0));
+    }
+    let dirs = Directory::new(generation, 0, u64::MAX, RECORDS, first).write(generation);
+    let (name_size, file_size) = (names.len() as u64, files.len() as u64);
+    let block = [names, files, dirs].concat();
+
+    let mut bytes = Head {
+        version: 8,
+        generation,
+        head_size: block.len() as u64,
+        data_start: 64,
+        name_table_start: 64,
+        file_table_start: name_size,
+        dir_table_start: name_size + file_size,
+        char_code_format: 932,
+        flags: FLAG_NO_KEY,
+        huffman_encode_kb: 0xFF,
+        reserve: [0; 15],
+    }
+    .write();
+    bytes.extend(huffman::encode(&lzss::encode(&block, false)));
+
+    assert!(matches!(
+        Archive::open(&bytes, b""),
+        Err(DxaError::Corrupt {
+            what: "paths too long in total"
+        })
+    ));
+}
+
+#[test]
+fn no_key_is_ignored_before_v8() {
+    for generation in [Generation::V5, Generation::V6] {
+        let options = Options {
+            no_key: true,
+            ..Options::wolf()
+        };
+        let mut builder = Builder::new(generation).options(options);
+        builder.insert(b"a", vec![1, 2, 3]).unwrap();
+        let bytes = builder.finish().unwrap();
+        let archive = Archive::open(&bytes, b"").unwrap();
+        assert_eq!(archive.read(&archive.entries()[0]).unwrap(), [1, 2, 3]);
+    }
+}
+
+#[test]
+fn a_tree_set_by_hand_cannot_make_an_archive_that_does_not_open() {
+    use fenriir::dxa::builder::{Builder, Dir, Node};
+
+    for name in [Vec::new(), b"a\0b".to_vec(), vec![b'a'; 4097]] {
+        let mut builder = Builder::new(Generation::V8);
+        builder.set_root(Dir {
+            children: vec![Node::Dir(Dir { name, ..Dir::default() })],
+            ..Dir::default()
+        });
+        assert!(matches!(builder.finish(), Err(DxaError::Invalid { .. })));
     }
 }

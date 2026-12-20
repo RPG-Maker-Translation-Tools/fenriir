@@ -1,12 +1,20 @@
-//! Recovering the Wolf Pro editor's project password from `BasicData/Game.dat`.
+//! Recover the editor password from a v2 `Game.dat` with [`calc_key`].
 //!
-//! Only Pro v2 is implemented, because only Pro v2 is implemented upstream: v1 lives in
-//! `WolfPro.cpp`'s own ad-hoc code and v3.5 is genuinely unrecoverable - UberWolf returns the
-//! literal string `"NOT POSSIBLE FOR WolfRPG v3.5"` there.
+//! If you already have the password block, use [`find_key`] or check a candidate with
+//! [`validate_key`]. For version detection use [`crate::pro::protection_key`].
 //!
-//! The password is not stored; a 128-byte blob derived from it is. The blob is the password tiled
-//! to 128 bytes with a `+1` ramp per repetition, so recovery is a search over key lengths rather
-//! than a decryption.
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
+//! For whole files, use [`Decoded::load`](crate::rpg::coder::Decoded::load) and [`dxa::detect::open`](crate::dxa::detect::open).
+//!
+//! ```no_run
+//! use fenriir::crypt::{customrng::RngData, protkey};
+//!
+//! let mut data = std::fs::read("Game.dat")?;
+//! let key = protkey::calc_key(&mut data, &mut RngData::new());
+//! println!("Password recovered: {}", key.is_some());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::crypt::{
     KeyBuf,

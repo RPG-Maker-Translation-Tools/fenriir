@@ -1,4 +1,21 @@
-//! `MapData/*.mps` - one map, its tiles, and the events placed on it.
+//! Read tiles and events from a `MapData/*.mps` file with [`Map::parse`].
+//! Each event has pages. Walk their commands to find text shown to the player.
+//!
+//! ```no_run
+//! use fenriir::rpg::{coder::{Decoded, FileType}, map::Map};
+//!
+//! let bytes = std::fs::read("Map001.mps")?;
+//! let file = Decoded::load(&bytes, FileType::Map, None)?;
+//! let map = Map::parse(&mut file.cursor())?;
+//! for event in &map.events {
+//!     for page in &event.pages {
+//!         for command in &page.commands {
+//!             println!("Event {}: {} text fields", event.id, command.displayed_text().len());
+//!         }
+//!     }
+//! }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::{
     error::WolfError,
@@ -326,6 +343,8 @@ impl<'a> Map<'a> {
         let legacy = !cursor.has_magic(&MAGIC);
         if !legacy {
             cursor.verify_magic(&MAGIC)?;
+        } else if cursor.is_utf8() {
+            return Err(WolfError::BadMagic);
         }
         let is_utf8 = cursor.is_utf8();
 
@@ -422,10 +441,18 @@ impl<'a> Map<'a> {
     ///
     /// [`WolfError::Invalid`] naming the first field that does not fit the format.
     pub fn validate(&self) -> Result<(), WolfError> {
+        WolfError::require(
+            !(self.legacy && self.is_utf8),
+            "map: a legacy map has no magic to carry `is_utf8`",
+        )?;
         let v35 = self.version >= VERSION_V35;
         WolfError::require(
             v35 || self.layers == DEFAULT_LAYERS,
             "map: only Wolf 3.5 maps have a layer count other than 3",
+        )?;
+        WolfError::require(
+            self.unknown4.is_some() == v35,
+            "map: `unknown4` is present iff version is Wolf 3.5 or later",
         )?;
 
         let expected = [self.height, self.layers, 4]
@@ -435,20 +462,30 @@ impl<'a> Map<'a> {
             Some(self.tiles.len()) == expected || (self.is_utf8 && self.tiles.is_empty()),
             "map: `tiles` does not hold width * height * layers values",
         )?;
+        WolfError::require(
+            !(self.is_utf8 && self.tiles.starts_with(&[0xFF, 0xFF, 0xFF, 0xFF])),
+            "map: a UTF-8 map's tile block cannot begin with 0xFFFFFFFF (the no-tiles marker)",
+        )?;
+
+        if self.legacy && self.version == 0 && self.unknown2 == 0 {
+            let mut prefix = Sink::with_capacity(MAGIC.bytes.len() + 16, false);
+            prefix.u32(self.version);
+            prefix.u8(self.unknown2);
+            prefix.write_str(&self.unknown3);
+            prefix.u32(self.tileset_id);
+            prefix.u32(self.width);
+            prefix.u32(self.height);
+            prefix.u32(self.events.len() as u32);
+            WolfError::require(
+                MAGIC.check(&prefix.into_vec()).is_none(),
+                "map: a legacy map's header cannot start with the map magic",
+            )?;
+        }
 
         self.events
             .iter()
             .flat_map(|event| &event.pages)
-            .try_for_each(|page| page.validate(v35))?;
-
-        // `version`, `is_utf8` and `legacy` change the layout, so the fields above cannot say
-        // whether a combination of them is one the parser reads. Reading the dump back does.
-        let bytes = self.dump();
-        Map::parse(&mut Cursor::new(&bytes, self.is_utf8))
-            .map(drop)
-            .map_err(|_| WolfError::Invalid {
-                what: "map: does not read back as written (check `version`, `is_utf8` and `legacy`)",
-            })
+            .try_for_each(|page| page.validate(v35))
     }
 
     /// Write the map back out, as the decoded binary bytes - the same wire format

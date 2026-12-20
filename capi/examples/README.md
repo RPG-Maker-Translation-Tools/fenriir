@@ -1,14 +1,96 @@
 # C API examples
 
-- [`roundtrip.c`](roundtrip.c) - the whole round trip: decode every map, common-event file and `Game.dat` to JSON and back, repack the archive, and check that with nothing edited it is byte for byte the original. Supply an event name to rename the first event on each map.
-- [`to_json.c`](to_json.c) - a JSON manifest of an archive (id, path, size) built with [yyjson](https://github.com/ibireme/yyjson) (vendored in `yyjson/`, MIT licensed), with the library's own JSON for `Game.dat` spliced in. Entry paths are raw bytes in the game's code page, so each byte is written as the Latin-1 code point of the same value; a consumer who knows the code page recovers the original bytes from the low 8 bits of each code point.
+Run from `capi/examples` once [built](#building).
 
-```
-usage: roundtrip <in.wolf> <out.wolf> [archive key] [event name]
-usage: to_json <Data.wolf> [out.json]
+The archive key is only needed for an archive not keyed with one of Wolf's own. JSON is read with [yyjson](https://github.com/ibireme/yyjson), vendored in `yyjson/` under the MIT license.
+
+## [`basic.c`](basic.c)
+
+Rename the first map event and repack the archive.
+
+```sh
+./basic <Data.wolf> <edited.wolf>
 ```
 
-The archive key is only needed for an archive not keyed with one of Wolf's own.
+## [`unpack.c`](unpack.c)
+
+Extract every data archive of a game.
+
+```sh
+./unpack <game dir> <output dir>
+```
+
+## [`edit_title.c`](edit_title.c)
+
+Change the title in `Game.dat`.
+
+```sh
+./edit_title <Game.dat> <edited.dat>
+```
+
+## [`repack.c`](repack.c)
+
+Replace one file and repack.
+
+```sh
+./repack <Data.wolf> <entry path> <file> <edited.wolf>
+```
+
+## [`save.c`](save.c)
+
+Check a save writes back and print its variables by name. Also edit the first part's name in memory without changing the input file.
+
+```sh
+./save <file.sav> [--game <game dir>] [--payload <out>]
+```
+
+## [`pro.c`](pro.c)
+
+Derive a Wolf Pro key and list the archive.
+
+```sh
+./pro <Game.wolf> <BasicData.wolf>
+```
+
+## [`wolfx.c`](wolfx.c)
+
+Crack one `.wolfx` asset with the game's own dictionary.
+
+```sh
+./wolfx <game dir> <asset.wolfx> <output>
+```
+
+## [`inspect.c`](inspect.c)
+
+Parse and summarise a game's data files.
+
+```sh
+./inspect <game dir>
+```
+
+## [`dump_text.c`](dump_text.c)
+
+Print the displayed text.
+
+```sh
+./dump_text <game dir>
+```
+
+## [`fixture_check.c`](fixture_check.c)
+
+Every data file to JSON and back and every archive repacked, byte for byte.
+
+```sh
+./fixture_check <game dir>...
+```
+
+## [`to_json.c`](to_json.c)
+
+A JSON manifest of an archive, with `Game.dat` spliced in. Entry path bytes are written as Latin-1 code points.
+
+```sh
+./to_json <Data.wolf> [out.json]
+```
 
 ## Building
 
@@ -19,19 +101,19 @@ cargo build --release -p fenriir-capi
 cd capi && cbindgen --config cbindgen.toml --output ../target/include/fenriir/fenriir.h
 ```
 
-From `capi/examples`:
+From `capi/examples`, replacing `fixture_check` with the example to build:
 
 ```bash
 # Linux/macOS
-clang -std=c17 -I ../../target/include roundtrip.c yyjson/yyjson.c \
-    -o roundtrip ../../target/release/libfenriir.a -lpthread -ldl -lm
+clang -std=c17 -D_DEFAULT_SOURCE -I ../../target/include fixture_check.c \
+    -o fixture_check ../../target/release/libfenriir.a -lpthread -ldl -lm
 
-# Windows (clang targeting MSVC)
-clang -std=c17 -I ../../target/include roundtrip.c yyjson/yyjson.c \
-    -o roundtrip.exe ../../target/release/fenriir.lib \
+# Windows (clang targeting MSVC; add yyjson/yyjson.c for examples that parse JSON)
+clang -std=c17 -I ../../target/include fixture_check.c \
+    -o fixture_check.exe ../../target/release/fenriir.lib \
     -lws2_32 -luserenv -lntdll -lbcrypt -lsynchronization
 ```
 
-`to_json` builds the same way with `to_json.c yyjson/yyjson.c` as the sources. On Windows, linking `fenriir.lib` is static; to use the DLL instead, link `fenriir.dll.lib` and put `fenriir.dll` next to the executable.
+On Windows, linking `fenriir.lib` is static; to use the DLL instead, link `fenriir.dll.lib` and put `fenriir.dll` next to the executable.
 
-The examples use the default `std` build, so they don't call `fenriir_set_allocator`. Compiling `to_json.c` with `-DFENRIIR_NO_STD` registers `malloc`/`free` hooks for a `no_std` build, which needs `-Zbuild-std=core,alloc` and `-C panic=abort` to link.
+The examples use the default `std` build, so they don't call `fenriir_set_allocator`. Compiling `to_json.c` with `-DFENRIIR_NO_STD` registers `malloc`/`free` hooks for a `no_std` build (`cargo build --release --no-default-features -p fenriir-capi`).

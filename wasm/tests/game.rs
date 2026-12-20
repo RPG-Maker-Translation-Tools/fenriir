@@ -1,5 +1,3 @@
-//! A game's data files held in memory, through the wasm API: telling what a name is, gathering the
-//! files from an archive or one by one, pairing a database's halves, and the `.wolfx` dictionary.
 #![cfg(target_arch = "wasm32")]
 
 mod common;
@@ -97,6 +95,15 @@ fn loose_files_are_kept_by_name_and_decoded_in_pairs() {
     assert_eq!(code_of(files.file_type(99)), "OutOfRange");
     assert_eq!(code_of(files.decode(99)), "OutOfRange");
     assert_eq!(code_of(files.parse(99)), "OutOfRange");
+
+    // Re-adding a loose file (even with differing slash/case) replaces it instead of duplicating.
+    let updated = a_map(true).dump();
+    assert!(files.add("mapdata\\000.MPS", updated.clone()));
+    assert_eq!(files.count(), 5);
+    let updated_at = (0..files.count())
+        .find(|&i| files.name(i).unwrap().eq_ignore_ascii_case("MapData/000.mps"))
+        .unwrap();
+    assert_eq!(files.raw(updated_at).unwrap(), updated);
 }
 
 #[wasm_bindgen_test]
@@ -111,10 +118,16 @@ fn the_files_of_an_archive_are_gathered_the_same_way() {
         assert_eq!(files.raw(index).unwrap(), from_disk.raw(index).unwrap());
     }
 
-    // Files from another place join the same ordered list.
+    // Files from another place join the same ordered list, and replacements keep count/order.
     assert!(files.add("MapData/002.mps", a_map(false).dump()));
     assert_eq!(files.count(), 6);
     assert_eq!(files.name(files.count() - 1).unwrap(), "MapData/002.mps");
+    assert!(files.add("MapData/002.mps", vec![9]));
+    assert_eq!(files.count(), 6);
+    assert_eq!(files.raw(files.count() - 1).unwrap(), [9]);
+    assert!(files.add("MapData/002.MPS", vec![10]));
+    assert_eq!(files.count(), 6);
+    assert!(files.name(files.count() - 2).unwrap() < files.name(files.count() - 1).unwrap());
 
     // An archive with no data files adds none.
     let mut builder = fenriir_wasm::Builder::new(fenriir_wasm::Generation::V8);

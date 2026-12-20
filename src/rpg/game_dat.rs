@@ -1,4 +1,23 @@
-//! `BasicData/Game.dat` - the game's title, fonts and startup settings.
+//! Read the title, fonts and startup settings in `BasicData/Game.dat`.
+//!
+//! Pass the original encryption flag to [`GameDat::parse`], [`GameDat::fix_up`] and
+//! [`GameDat::dump`]. Call `fix_up` after editing to update sizes and offsets.
+//!
+//! ```no_run
+//! use fenriir::rpg::{bytes::Bytes, coder::{Decoded, FileType}, game_dat::GameDat, encoder::DataFile};
+//!
+//! let bytes = std::fs::read("Game.dat")?;
+//! let file = Decoded::load(&bytes, FileType::GameDat, None)?;
+//! let encrypted = file.was_encrypted();
+//! let mut game = GameDat::parse(&mut file.cursor(), encrypted)?;
+//! game.title = Bytes::borrowed(b"New title");
+//! game.validate()?;
+//! game.fix_up(encrypted);
+//! let mut output = DataFile::from_decoded(&file);
+//! output.set_payload(game.dump(encrypted));
+//! std::fs::write("Edited.dat", output.finish()?)?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::{
     error::WolfError,
@@ -86,8 +105,7 @@ impl<'a> GameDat<'a> {
     ///
     /// # Errors
     ///
-    /// [`WolfError::BadMagic`], [`WolfError::Truncated`], and [`WolfError::TrailingBytes`] if
-    /// anything is left over.
+    /// [`WolfError::BadMagic`] and [`WolfError::Truncated`].
     pub fn parse(cursor: &mut Cursor<'a>, was_encrypted: bool) -> Result<Self, WolfError> {
         if !was_encrypted {
             cursor.verify_magic(&MAGIC)?;

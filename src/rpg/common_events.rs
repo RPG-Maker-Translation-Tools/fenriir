@@ -1,4 +1,17 @@
-//! `BasicData/CommonEvent.dat` - the game's shared event scripts.
+//! Read shared scripts from `BasicData/CommonEvent.dat` with [`CommonEvents::parse`].
+//! Each [`CommonEvent`] has a single list of commands. Use its ID to identify the script.
+//!
+//! ```no_run
+//! use fenriir::rpg::{coder::{Decoded, FileType}, common_events::CommonEvents};
+//!
+//! let bytes = std::fs::read("CommonEvent.dat")?;
+//! let file = Decoded::load(&bytes, FileType::CommonEvent, None)?;
+//! let scripts = CommonEvents::parse(&mut file.cursor())?;
+//! for event in &scripts.events {
+//!     println!("Event {}: {} commands", event.id, event.commands.len());
+//! }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::{
     error::WolfError,
@@ -171,6 +184,12 @@ impl<'a> CommonEvent<'a> {
             match cursor.u8()? {
                 LEGACY_TAIL_TERMINATOR => EventTail::Legacy { unknown7 },
                 MODERN_BLOCK_INDICATOR => {
+                    if 4usize.saturating_add(unknown7.len().saturating_mul(4)) >= UNKNOWN7_SIZE {
+                        return Err(WolfError::Malformed {
+                            what: "common event legacy modern tail",
+                            offset,
+                        });
+                    }
                     cursor.seek(at)?;
                     Self::parse_modern_tail(cursor)?
                 }
@@ -246,10 +265,20 @@ impl<'a> CommonEvent<'a> {
     fn validate(&self, v35: bool, legacy: bool) -> Result<(), WolfError> {
         WolfError::require(self.unknown2.len() == 7, "common event: `unknown2` is not 7 bytes")?;
         match &self.tail {
-            EventTail::Modern { unknown7, .. } => WolfError::require(
-                unknown7.len() == UNKNOWN7_SIZE,
-                "common event: `unknown7` is not 29 bytes",
-            )?,
+            EventTail::Modern { unknown7, .. } => {
+                WolfError::require(
+                    unknown7.len() == UNKNOWN7_SIZE,
+                    "common event: `unknown7` is not 29 bytes",
+                )?;
+                if legacy {
+                    let count = u32::from_le_bytes([unknown7[0], unknown7[1], unknown7[2], unknown7[3]]) as usize;
+                    let indicator_at = 4usize.checked_add(count.saturating_mul(4));
+                    WolfError::require(
+                        indicator_at.and_then(|at| unknown7.get(at)).copied() == Some(MODERN_BLOCK_INDICATOR),
+                        "common event: legacy modern tail `unknown7` lacks 0x90 indicator after its int list",
+                    )?;
+                }
+            }
             EventTail::Legacy { .. } => {
                 WolfError::require(legacy, "common event: a legacy tail in a file that is not legacy")?;
             }
@@ -364,6 +393,8 @@ impl<'a> CommonEvents<'a> {
         let legacy = !cursor.has_magic(&MAGIC);
         if !legacy {
             cursor.verify_magic(&MAGIC)?;
+        } else if cursor.is_utf8() {
+            return Err(WolfError::BadMagic);
         }
         let is_utf8 = cursor.is_utf8();
 
@@ -406,6 +437,10 @@ impl<'a> CommonEvents<'a> {
     ///
     /// [`WolfError::Invalid`] naming the first field that does not fit the format.
     pub fn validate(&self) -> Result<(), WolfError> {
+        WolfError::require(
+            !(self.legacy && self.is_utf8),
+            "common events: a legacy file has no magic to carry `is_utf8`",
+        )?;
         WolfError::require(
             self.terminator >= MIN_TERMINATOR,
             "common events: `terminator` is below 0x89",

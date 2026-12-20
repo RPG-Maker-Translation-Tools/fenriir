@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import fenriir from "../pkg-node/fenriir_wasm.js";
 
-const { Archive, Builder, DataFiles, Decoded, Dictionary, FileType, Generation, Rng, RngKind } = fenriir;
+const { Archive, Builder, DataFiles, Decoded, Dictionary, FileType, Generation } = fenriir;
 const text = (string) => new TextEncoder().encode(string);
 
 /** Bytes that do not compress, since a Wolf-encrypted archive needs a body of some size. */
@@ -129,7 +129,6 @@ test("optional arguments may be left out, undefined or null", () => {
     assert.ok(fenriir.dump(object, FileType.Map, options).length > 0);
   }
   assert.ok(fenriir.dump(object, FileType.Map).length > 0);
-  assert.equal(fenriir.lzssEncode(text("aaaa")).length, fenriir.lzssEncode(text("aaaa"), undefined).length);
 });
 
 test("a failure is a FenriirError that is an Error, with a code", () => {
@@ -148,12 +147,10 @@ test("a failure is a FenriirError that is an Error, with a code", () => {
   assert.throws(() => fenriir.parse(text("nope"), FileType.DataBase), { code: "OutOfRange" }, "refused before it is decoded");
   assert.throws(() => fenriir.dump({}, FileType.Map), { code: "Model" });
   assert.throws(() => fenriir.dump(aMap(), FileType.Map, { wasEncripted: true }), { code: "Model" });
-  assert.throws(() => fenriir.wolf2Encrypt(text("data"), new Uint8Array(2)), { code: "InvalidArgument" });
 });
 
 test("an enum that is not one of its values is refused", () => {
   assert.throws(() => new Decoded(new Uint8Array(0), 99));
-  assert.throws(() => new Rng(7, 0));
 });
 
 test("a builder is consumed by finish, and sets what it is told", () => {
@@ -180,21 +177,7 @@ test("a builder is consumed by finish, and sets what it is told", () => {
   assert.throws(() => archive.read(5), { code: "OutOfRange" });
 });
 
-test("sizes, hashes and generators come out as the types they are", () => {
-  // Wolf's SHA-512 is not the standard one (which starts ddaf35a1 for "abc").
-  const abc = fenriir.sha512(text("abc"));
-  assert.ok(abc instanceof BigUint64Array && abc.length === 8);
-  assert.equal(abc[0], 0x02793e148ba17d7en);
-  assert.match(fenriir.sha512Digest(text("abc")), /^02793e148ba17d7e[0-9a-f]{112}$/);
-
-  // The Microsoft CRT's rand() seeded with 1 starts 41, 18467, 6334.
-  const rng = new Rng(RngKind.Msvc, 1);
-  assert.deepEqual([rng.next(), rng.next(), rng.next()], [41, 18467, 6334]);
-  assert.throws(() => new Rng(RngKind.Mt19937, 1).nextU8(), { code: "InvalidArgument" });
-
-  assert.equal(fenriir.keyCreateV8(text("abc")).length, 7);
-  assert.equal(fenriir.keyApply(fenriir.keyApply(text("round trip"), text("k"), 3), text("k"), 3).length, 10);
-  assert.throws(() => fenriir.keyApply(text("x"), text("k"), -1), { code: "InvalidArgument" });
+test("the version is reported", () => {
   assert.match(fenriir.version(), /^\d+\.\d+\.\d+/);
 });
 

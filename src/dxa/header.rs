@@ -1,20 +1,12 @@
-//! The on-disk structures of a DXA archive.
+//! Inspect archive metadata. Use [`Generation::for_version`] to choose a layout
+//! from a DXA version or [`Archive::head`](super::Archive::head) for an open archive.
 //!
-//! Layout is header, then file data, then one contiguous block holding the name table, the file
-//! table and the directory table. Every offset in the header points into that block or into the
-//! data region, and nothing is streamed - which is what makes a purely in-memory reader possible.
+//! ```
+//! use fenriir::dxa::header::Generation;
 //!
-//! Three generations share that shape but not their field widths, so every structure here is
-//! parsed through a [`Generation`] rather than cast from bytes:
-//!
-//! | Generation | Versions | Header | File entry | Directory entry | Offsets |
-//! |---|---|---|---|---|---|
-//! | [`Generation::V5`] | 1-5 | 28 (24 before v4) | 44 (40 before v2) | 16 | 32-bit |
-//! | [`Generation::V6`] | 6 | 48 | 64 | 32 | 64-bit |
-//! | [`Generation::V8`] | 7-8 | 64 | 72 | 32 | 64-bit |
-//!
-//! Only v8 adds a Huffman layer, per-file keys, flags, and the reserved bytes Wolf keys its
-//! ciphers from.
+//! assert_eq!(Generation::for_version(7), Some(Generation::V8));
+//! assert_eq!(Generation::for_version(6), Some(Generation::V6));
+//! ```
 
 use crate::error::DxaError;
 use alloc::vec::Vec;
@@ -485,13 +477,9 @@ impl<'a> Name<'a> {
 }
 
 fn trim_nul(bytes: &[u8]) -> &[u8] {
-    match bytes.iter().position(|b| *b == 0) {
-        Some(at) => &bytes[..at],
-        None => bytes,
-    }
+    bytes.iter().position(|b| *b == 0).map_or(bytes, |at| &bytes[..at])
 }
 
-// ---------------------------------------------------------------- writing
 //
 // The mirror of the `parse` methods above, laying the same fields back out at the same offsets.
 // Everything is little-endian, and every field that widened between generations is written at the
@@ -507,7 +495,8 @@ fn put_offset(out: &mut Vec<u8>, generation: Generation, value: u64) {
 }
 
 impl Head {
-    /// Write the fixed archive header - 28, 48 or 64 bytes, depending on the generation.
+    /// Write the fixed archive header - 24, 28, 48 or 64 bytes, depending on the generation and
+    /// version.
     ///
     /// The three table offsets and the data start are the caller's to have computed; nothing is
     /// derived here.

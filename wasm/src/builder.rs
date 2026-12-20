@@ -1,18 +1,11 @@
 //! Writing archives: building one from scratch, or from an opened archive with changes.
+//!
+//! ```js
+//! const builder = archive.rebuild();
+//! builder.insert(new TextEncoder().encode("note.txt"), bytes);
+//! const packed = builder.finish();
+//! ```
 
-#![allow(
-    clippy::missing_errors_doc,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::must_use_candidate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(clippy::struct_excessive_bools, reason = "These are independent format flags.")]
-#![allow(
-    clippy::use_self,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 use crate::{
     archive::Generation,
     error::{Failure, Result},
@@ -22,10 +15,35 @@ use fenriir::dxa::builder::{Builder as DxaBuilder, Options};
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
-/// The compression knobs a build runs with. Any the object leaves out keep Wolf's own packer
-/// settings, so `{ maxPress: true }` changes that one thing.
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", default)]
+/// Partial options accepted from JavaScript: omitted or `undefined` properties keep Wolf's own
+/// packer settings.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PartialEncodeOptions {
+    press: Option<bool>,
+    max_press: Option<bool>,
+    always_huffman: Option<bool>,
+    huffman_encode_kb: Option<u8>,
+    no_key: Option<bool>,
+}
+
+impl From<PartialEncodeOptions> for Options {
+    fn from(options: PartialEncodeOptions) -> Self {
+        let defaults = Self::wolf();
+        Self {
+            press: options.press.unwrap_or(defaults.press),
+            max_press: options.max_press.unwrap_or(defaults.max_press),
+            always_huffman: options.always_huffman.unwrap_or(defaults.always_huffman),
+            huffman_encode_kb: options.huffman_encode_kb.unwrap_or(defaults.huffman_encode_kb),
+            no_key: options.no_key.unwrap_or(defaults.no_key),
+        }
+    }
+}
+
+/// The compression knobs a build runs with.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(clippy::struct_excessive_bools)]
 struct EncodeOptions {
     /// LZ-compress files when it makes them smaller.
     press: bool,
@@ -51,18 +69,6 @@ impl Default for EncodeOptions {
 
 impl From<Options> for EncodeOptions {
     fn from(options: Options) -> Self {
-        Self {
-            press: options.press,
-            max_press: options.max_press,
-            always_huffman: options.always_huffman,
-            huffman_encode_kb: options.huffman_encode_kb,
-            no_key: options.no_key,
-        }
-    }
-}
-
-impl From<EncodeOptions> for Options {
-    fn from(options: EncodeOptions) -> Self {
         Self {
             press: options.press,
             max_press: options.max_press,
@@ -107,13 +113,17 @@ impl Builder {
     const fn dxa_ref(&self) -> &DxaBuilder {
         self.inner.as_ref().expect("a builder is always set between calls")
     }
+
+    fn into_dxa(self) -> DxaBuilder {
+        self.inner.expect("a builder is always set between calls")
+    }
 }
 
 #[wasm_bindgen]
 impl Builder {
     /// An empty archive of the given generation, packing the way Wolf does.
     #[wasm_bindgen(constructor)]
-    pub fn new(generation: Generation) -> Builder {
+    pub fn new(generation: Generation) -> Self {
         Self::from_dxa(DxaBuilder::new(generation.into()))
     }
 
@@ -138,7 +148,7 @@ impl Builder {
         &mut self,
         #[wasm_bindgen(unchecked_param_type = "Partial<EncodeOptions>")] options: JsValue,
     ) -> Result<()> {
-        let options: EncodeOptions = options_or_default(Some(options), &EncodeOptions::FIELDS)?;
+        let options: PartialEncodeOptions = options_or_default(Some(options), &EncodeOptions::FIELDS)?;
         self.update(|inner| inner.options(options.into()));
         Ok(())
     }
@@ -184,11 +194,7 @@ impl Builder {
     }
 
     /// Lay the whole archive out and return its bytes. **Consumes the builder.**
-    pub fn finish(mut self) -> Result<Vec<u8>> {
-        let inner = self
-            .inner
-            .take()
-            .ok_or_else(|| Failure::invalid("the builder is already finished"))?;
-        Ok(inner.finish()?)
+    pub fn finish(self) -> Result<Vec<u8>> {
+        Ok(self.into_dxa().finish()?)
     }
 }

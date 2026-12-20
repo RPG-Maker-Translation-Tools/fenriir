@@ -1,18 +1,27 @@
 //! A game on disk: finding its archives and data files, extracting them, and Wolf Pro detection.
 //!
-//! Only with the `std` feature, like the Rust crate's own `game` module. Paths are UTF-8,
-//! NUL-terminated `const char *`, and come back the same way (lossily converted, for a path that
-//! is not valid UTF-8).
+//! Only with the `std` feature, like the Rust crate's own `game` module. Paths are NUL-terminated
+//! `const char *`: UTF-8 on Windows (a path that is not valid UTF-8 comes back lossily converted),
+//! and the filesystem's own bytes elsewhere, which are returned unchanged.
+//!
+//! ```c
+//! FenriirGame* game = fenriir_game_open("Game", &error);
+//! if (game) {
+//!     size_t count = 0;
+//!     fenriir_game_extract_all(game, "out", NULL, NULL, 0, &count, &error);
+//!     fenriir_game_free(game);
+//! }
+//! ```
 
 use crate::{
     archive::extra_keys,
-    buffer::{FenriirBuffer, fail, fail_with, input, lend, succeed},
-    data::{Failure, FenriirDecoded, FenriirFileType, database_json, finish, model_json},
+    buffer::{FenriirBuffer, buffer_result, fail, fail_with, input, lend, succeed},
+    data::{Failure, FenriirDecoded, FenriirFileType, database_json, model_json},
     error::FenriirError,
     pro::FenriirProArchiveKey,
     wolfx::FenriirDictionary,
 };
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{boxed::Box, vec::Vec};
 use core::{ffi::c_char, ptr};
 use fenriir_core::{
     game::{self, DataFiles, Game, GameError},
@@ -35,29 +44,43 @@ fn game_code(error: &GameError) -> FenriirError {
     }
 }
 
-/// A path argument: NUL-terminated UTF-8, or a reported error.
-#[allow(
-    clippy::option_if_let_else,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
+/// A path argument: a NUL-terminated string, or a reported error. Any bytes on Unix, UTF-8 elsewhere.
+#[allow(clippy::option_if_let_else)]
 unsafe fn path_arg(path: *const c_char, error: *mut FenriirError) -> Option<PathBuf> {
     if path.is_null() {
         return fail(error, FenriirError::NullArgument, None);
     }
 
     // SAFETY: the caller promises `path` is a valid NUL-terminated string.
-    match unsafe { CStr::from_ptr(path) }.to_str() {
+    let text = unsafe { CStr::from_ptr(path) };
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(PathBuf::from(std::ffi::OsStr::from_bytes(text.to_bytes())))
+    }
+    #[cfg(not(unix))]
+    match text.to_str() {
         Ok(path) => Some(PathBuf::from(path)),
         Err(_) => fail(error, FenriirError::InvalidArgument, None),
     }
 }
 
 fn c_string(path: &Path) -> CString {
-    // A path cannot hold a NUL, so this only falls back for something already broken.
-    CString::new(path.to_string_lossy().into_owned()).unwrap_or_default()
+    #[cfg(unix)]
+    let text = {
+        use std::os::unix::ffi::OsStrExt;
+        path.as_os_str().as_bytes()
+    };
+    #[cfg(not(unix))]
+    let lossy = path.to_string_lossy();
+    #[cfg(not(unix))]
+    let text = lossy.as_bytes();
+    let mut bytes = Vec::with_capacity(text.len() + 1);
+    bytes.extend_from_slice(text);
+    bytes.push(0);
+    // SAFETY: `bytes` ends in exactly one NUL: a path from the filesystem or from a C string holds none.
+    unsafe { CString::from_vec_with_nul_unchecked(bytes) }
 }
-
-// --------------------------------------------------------------------------------------- game
 
 /// A game folder: where its archives and data live, and whether it is Wolf Pro. Free it with
 /// [`fenriir_game_free`].
@@ -74,12 +97,6 @@ pub struct FenriirGame {
 ///
 /// Returns null on failure, with [`FenriirError::NotAGame`] when there is neither. Free the result
 /// with [`fenriir_game_free`].
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_game_open(path: *const c_char, error: *mut FenriirError) -> *mut FenriirGame {
     let Some(path) = (unsafe { path_arg(path, error) }) else {
@@ -102,12 +119,6 @@ pub unsafe extern "C" fn fenriir_game_open(path: *const c_char, error: *mut Fenr
 }
 
 /// Free a game. Null is accepted and ignored.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_game_free(game: *mut FenriirGame) {
     if !game.is_null() {
@@ -117,12 +128,6 @@ pub unsafe extern "C" fn fenriir_game_free(game: *mut FenriirGame) {
 }
 
 /// The game's root folder, borrowed from the handle. Null for a null handle.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_game_root(game: *const FenriirGame) -> *const c_char {
     // SAFETY: the caller promises a valid pointer or null, which `as_ref` handles.
@@ -131,12 +136,6 @@ pub unsafe extern "C" fn fenriir_game_root(game: *const FenriirGame) -> *const c
 
 /// The folder its data lives in - the root itself, or its `Data/` directory - borrowed from the
 /// handle. Null for a null handle.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_game_data_folder(game: *const FenriirGame) -> *const c_char {
     // SAFETY: as `fenriir_game_root`.
@@ -144,12 +143,6 @@ pub unsafe extern "C" fn fenriir_game_data_folder(game: *const FenriirGame) -> *
 }
 
 /// How many archives the game ships. Zero for an unpacked game or a null handle.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_game_archive_count(game: *const FenriirGame) -> usize {
     // SAFETY: as `fenriir_game_root`.
@@ -157,12 +150,6 @@ pub unsafe extern "C" fn fenriir_game_archive_count(game: *const FenriirGame) ->
 }
 
 /// Archive number `index`'s path, borrowed from the handle. Null for a bad index.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_game_archive_path(game: *const FenriirGame, index: usize) -> *const c_char {
     // SAFETY: as `fenriir_game_root`.
@@ -172,12 +159,6 @@ pub unsafe extern "C" fn fenriir_game_archive_path(game: *const FenriirGame, ind
 }
 
 /// Whether the game's executable is one of the names Wolf uses.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_game_has_executable(game: *const FenriirGame) -> bool {
     // SAFETY: as `fenriir_game_root`.
@@ -185,12 +166,6 @@ pub unsafe extern "C" fn fenriir_game_has_executable(game: *const FenriirGame) -
 }
 
 /// Whether the game is Wolf Pro: a key carrier file sits in its data folder.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_game_is_pro(game: *const FenriirGame) -> bool {
     // SAFETY: as `fenriir_game_root`.
@@ -198,12 +173,6 @@ pub unsafe extern "C" fn fenriir_game_is_pro(game: *const FenriirGame) -> bool {
 }
 
 /// The key carrier file's path, borrowed from the handle, or null when the game is not Wolf Pro.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_game_carrier(game: *const FenriirGame) -> *const c_char {
     // SAFETY: as `fenriir_game_root`.
@@ -216,12 +185,6 @@ pub unsafe extern "C" fn fenriir_game_carrier(game: *const FenriirGame) -> *cons
 ///
 /// Returns 1 and fills `out` when a key was recovered, 0 when the game is not Wolf Pro (not an
 /// error), and -1 on failure.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_game_pro_archive_key(
     game: *const FenriirGame,
@@ -260,12 +223,6 @@ pub unsafe extern "C" fn fenriir_game_pro_archive_key(
 /// refused with [`FenriirError::UnsafePath`] - that includes names Windows would write elsewhere, such as
 /// `a.` or `CON` - and two entries of one archive that would become one file with
 /// [`FenriirError::Collision`]. A later archive replaces a file an earlier one wrote.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_game_extract_all(
     game: *const FenriirGame,
@@ -301,19 +258,13 @@ pub unsafe extern "C" fn fenriir_game_extract_all(
     }
 }
 
-/// Read one archive file from disk and work out its key, trying the built-in keys and then the
-/// extra ones (see [`fenriir_archive_open`](crate::archive::fenriir_archive_open)). The key is
+/// Read one archive file from disk and work out its key, trying the extra keys before the
+/// built-in ones (see [`fenriir_archive_open`](crate::archive::fenriir_archive_open)). The key is
 /// written to `out_key` (which may be null).
 ///
 /// Free both buffers with [`fenriir_buffer_free`](crate::buffer::fenriir_buffer_free). Returns the
 /// archive's bytes as they are on disk, still encrypted, or an empty buffer on failure, which
 /// leaves `out_key` empty too.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_read_archive(
     path: *const c_char,
@@ -347,8 +298,6 @@ pub unsafe extern "C" fn fenriir_read_archive(
     }
 }
 
-// ------------------------------------------------------------------------------- data files
-
 /// Every data file in a game - maps, databases, common events, `Game.dat` - read out of its
 /// archives, or straight off disk for an unpacked game.
 pub struct FenriirDataFiles {
@@ -359,12 +308,6 @@ pub struct FenriirDataFiles {
 /// for [`fenriir_archive_open`](crate::archive::fenriir_archive_open).
 ///
 /// Returns null on failure.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_datafiles_load(
     game: *const FenriirGame,
@@ -391,12 +334,6 @@ pub unsafe extern "C" fn fenriir_datafiles_load(
 }
 
 /// Free a set of data files. Null is accepted and ignored.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_datafiles_free(files: *mut FenriirDataFiles) {
     if !files.is_null() {
@@ -407,12 +344,6 @@ pub unsafe extern "C" fn fenriir_datafiles_free(files: *mut FenriirDataFiles) {
 }
 
 /// How many data files were found. Zero for a null handle.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_datafiles_count(files: *const FenriirDataFiles) -> usize {
     // SAFETY: as `fenriir_game_root`.
@@ -421,12 +352,6 @@ pub unsafe extern "C" fn fenriir_datafiles_count(files: *const FenriirDataFiles)
 
 /// File number `index`'s path within the game, as UTF-8 (not NUL-terminated), borrowed from the
 /// handle. Null for a bad index.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_datafiles_name(
     files: *const FenriirDataFiles,
@@ -440,12 +365,6 @@ pub unsafe extern "C" fn fenriir_datafiles_name(
 }
 
 /// What kind of data file number `index` is, or -1 for a bad index.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_datafiles_file_type(files: *const FenriirDataFiles, index: usize) -> i32 {
     // SAFETY: as `fenriir_game_root`.
@@ -456,12 +375,6 @@ pub unsafe extern "C" fn fenriir_datafiles_file_type(files: *const FenriirDataFi
 
 /// File number `index`'s bytes exactly as they were stored, still encrypted, borrowed from the
 /// handle. Null for a bad index.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_datafiles_raw(
     files: *const FenriirDataFiles,
@@ -478,12 +391,6 @@ pub unsafe extern "C" fn fenriir_datafiles_raw(
 /// the Rust crate's `decode_all` does.
 ///
 /// Returns null on failure.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_datafiles_decode(
     files: *const FenriirDataFiles,
@@ -507,19 +414,11 @@ pub unsafe extern "C" fn fenriir_datafiles_decode(
 }
 
 /// Parse file number `index` into JSON: a map, the common events, `Game.dat`, or a database (whose
-/// `.project` is found and decoded for you). A `.project` on its own and a tileset are rejected
+/// `.project` is found and decoded for you).
+///
+/// A `.project` on its own and a tileset are rejected
 /// with [`FenriirError::OutOfRange`].
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
-#[allow(
-    clippy::too_long_first_doc_paragraph,
-    reason = "Keep the complete format and ownership contract together."
-)]
 pub unsafe extern "C" fn fenriir_datafiles_to_json(
     files: *const FenriirDataFiles,
     index: usize,
@@ -536,35 +435,26 @@ pub unsafe extern "C" fn fenriir_datafiles_to_json(
     let wolf =
         |err: fenriir_core::error::WolfError| Failure::new(FenriirError::from(&err), alloc::format!("{name}: {err}"));
     let result = match file_type {
-        CoderFileType::DataBase => FenriirDecoded::load(bytes, *file_type, None)
-            .map_err(wolf)
-            .and_then(|dat| {
-                let project = game::project_index(files.files.raw(), name)
-                    .map(|at| &files.files.raw()[at])
-                    .ok_or_else(|| Failure::out_of_range("a database needs its .project file"))?;
-                let project = FenriirDecoded::load(&project.2, CoderFileType::Project, dat.proj_key()).map_err(wolf)?;
-                database_json(&dat, &project)
-            }),
+        CoderFileType::DataBase => files
+            .files
+            .decode_database(index)
+            .ok_or_else(|| Failure::out_of_range("a database needs its .project file"))
+            .and_then(|pair| pair.map_err(|err| Failure::new(game_code(&err), alloc::format!("{err}"))))
+            .and_then(|(dat, project)| database_json(&dat, &project)),
         CoderFileType::Project | CoderFileType::TileSetData => Err(Failure::out_of_range(
             "a .project is read with its .dat, and a tileset has no parser",
         )),
-        _ => FenriirDecoded::load(bytes, *file_type, None)
+        _ => fenriir_core::rpg::coder::Decoded::load(bytes, *file_type, None)
             .map_err(wolf)
             .and_then(|decoded| model_json(&decoded)),
     };
-    finish(error, result)
+    buffer_result(error, result)
 }
 
 /// Build a `.wolfx` dictionary out of every map and common event in the data files.
 ///
 /// Returns null on failure. Free the result with
 /// [`fenriir_dictionary_free`](crate::wolfx::fenriir_dictionary_free).
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_datafiles_wolfx_dictionary(
     files: *const FenriirDataFiles,
@@ -575,10 +465,7 @@ pub unsafe extern "C" fn fenriir_datafiles_wolfx_dictionary(
         return fail(error, FenriirError::NullArgument, ptr::null_mut());
     };
 
-    let result = files
-        .files
-        .decode_all()
-        .and_then(|decoded| game::wolfx_dictionary(&decoded));
+    let result = files.files.wolfx_dictionary();
     match result {
         Ok(dictionary) => {
             succeed(error);
@@ -588,34 +475,27 @@ pub unsafe extern "C" fn fenriir_datafiles_wolfx_dictionary(
     }
 }
 
-// -------------------------------------------------------------------------------- free helpers
-
 /// Which kind of data file an archive entry's name makes it, by Wolf's own rules, or -1 when it is
 /// not one. `name` is the entry path, `/`- or `\`-separated.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_classify(name: *const u8, len: usize) -> i32 {
     if name.is_null() {
         return -1;
     }
     // SAFETY: the caller promises `name` is valid for `len` bytes.
-    let name = String::from_utf8_lossy(unsafe { core::slice::from_raw_parts(name, len) });
-    game::classify(&name).map_or(-1, |file_type| FenriirFileType::from(file_type) as i32)
+    let raw = unsafe { core::slice::from_raw_parts(name, len) };
+    let decoded;
+    let path = if let Ok(utf8) = core::str::from_utf8(raw) {
+        utf8
+    } else {
+        decoded = game::entry_name(raw, 932);
+        &decoded
+    };
+    game::classify(path).map_or(-1, |file_type| FenriirFileType::from(file_type) as i32)
 }
 
 /// The `.project` path that pairs with a database `.dat` path. Free the result with
 /// [`fenriir_buffer_free`](crate::buffer::fenriir_buffer_free).
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_project_name(name: *const u8, len: usize, error: *mut FenriirError) -> FenriirBuffer {
     let Some(name) = (unsafe { input(name, len, error) }) else {
@@ -623,17 +503,11 @@ pub unsafe extern "C" fn fenriir_project_name(name: *const u8, len: usize, error
     };
 
     succeed(error);
-    FenriirBuffer::from_vec(game::project_name(&String::from_utf8_lossy(name)).into_bytes())
+    FenriirBuffer::from_vec(game::project_name_bytes(name))
 }
 
 /// Whether a path names one of the files Wolf Pro hides its archive key in. Those are the files an
 /// extractor must not try to unpack.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_is_carrier(path: *const c_char) -> bool {
     // SAFETY: the caller promises `path` is a valid NUL-terminated string when non-null.

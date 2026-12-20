@@ -3,7 +3,6 @@
 #include <assert.h>
 #include <stddef.h>
 #include <stdlib.h>
-#include <string.h>
 
 /* malloc covers the alignments used by this test. */
 static uint8_t* test_alloc(size_t size, size_t align) {
@@ -17,17 +16,18 @@ static void test_free(uint8_t* ptr, size_t size, size_t align) {
 }
 
 int main(void) {
-    fenriir_set_allocator(test_alloc, test_free);
-    const uint8_t plain[] = "hello hello hello";
+    if (fenriir_set_allocator(NULL, NULL) ||
+        fenriir_set_allocator(test_alloc, NULL) ||
+        fenriir_set_allocator(NULL, test_free) ||
+        !fenriir_set_allocator(test_alloc, test_free) ||
+        fenriir_set_allocator(test_alloc, test_free)) {
+        return 1;
+    }
+    /* A Game.dat magic crosses the boundary in a library-owned buffer. */
     FenriirError error = FENRIIR_ERROR_OK;
-    FenriirBuffer packed = fenriir_lzss_encode(plain, sizeof plain, false, &error);
-    assert(error == FENRIIR_ERROR_OK && packed.data != NULL);
+    FenriirBuffer magic = fenriir_magic(FENRIIR_FILE_TYPE_GAME_DAT, false, &error);
+    assert(error == FENRIIR_ERROR_OK && magic.data != NULL && magic.len != 0);
 
-    FenriirBuffer decoded = fenriir_lzss_decode(packed.data, packed.len, &error);
-    assert(error == FENRIIR_ERROR_OK && decoded.data != NULL && decoded.len == sizeof plain);
-    assert(memcmp(decoded.data, plain, sizeof plain) == 0);  // NOLINT(clang-analyzer-unix.cstring.NullArg)
-
-    fenriir_buffer_free(decoded);
-    fenriir_buffer_free(packed);
+    fenriir_buffer_free(magic);
     return 0;
 }

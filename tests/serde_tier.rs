@@ -1,8 +1,3 @@
-//! Serialising the data model.
-//!
-//! The interesting case is text: a byte run that is valid UTF-8 serialises as a string, and
-//! anything else as a list of numbers, so a Wolf 3.x game gives readable output and a Shift-JIS
-//! one still keeps its bytes exactly. See `rpg::serde_impl`.
 #![cfg(all(feature = "std", feature = "serde"))]
 
 use fenriir::rpg::{
@@ -12,10 +7,6 @@ use fenriir::rpg::{
 };
 
 /// A minimal map: the 20-byte magic, a v2.x version, no tiles and no events.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 fn tiny_map() -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&[
@@ -52,22 +43,7 @@ fn a_map_serialises_to_json() {
     assert_eq!(json["events"].as_array().unwrap().len(), 0);
 }
 
-#[test]
-fn a_map_serialises_to_yaml() {
-    let bytes = tiny_map();
-    let decoded = Decoded::load(&bytes, FileType::Map, None).unwrap();
-    let map = Map::parse(&mut decoded.cursor()).unwrap();
-
-    let yaml = yaml_serde::to_string(&map).unwrap();
-    assert!(yaml.contains("tileset_id: 1"), "{yaml}");
-    assert!(yaml.contains("unknown3: map"), "{yaml}");
-}
-
 /// Build one command: `Message` with a single string argument.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 fn message_command(text: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     out.push(1); // arg count, which includes the code itself

@@ -1,15 +1,21 @@
-//! Per-file decryption for Wolf's project data (`Map*.mps`, `Game.dat`, `DataBase.dat`, ...).
+//! Decrypt project data in place with [`v2_0`], [`v3_3`] or [`v3_5`] when you know the file
+//! generation.
 //!
-//! This is separate from, and layered under, the DXA archive encryption: a file extracted from
-//! `Data.wolf` can still be encrypted by one of these three generations.
+//! For automatic detection and decompression, use
+//! [`Decoded::load`](crate::rpg::coder::Decoded::load). For 2.x, take the seeds from the header
+//! and pass only the payload to the cipher.
 //!
-//! | Generation | Wolf | Scheme |
-//! |---|---|---|
-//! | [`v2_0`] | 2.x | Three XOR passes with the MSVC `rand()` stream, at strides 1, 2 and 5 |
-//! | [`v3_3`] | 3.3 Pro | MT19937 XOR, then AES-128-CTR over the first 326 bytes of the body |
-//! | [`v3_5`] | 3.5 Pro | xorshift32 XOR, then AES-128-CTR keyed from a salted SHA-512 |
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
 //!
-//! Every function works in place on a caller-owned buffer, so the whole module is allocator-free.
+//! ```
+//! use fenriir::crypt::datadecrypt::{GAME_DAT_SEEDS, v2_0};
+//!
+//! let header = [7, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+//! let seeds = GAME_DAT_SEEDS.map(|index| header[index]);
+//! let mut payload = *b"example";
+//! v2_0::decrypt(&mut payload, seeds);
+//! ```
 
 use crate::{
     crypt::{
@@ -34,8 +40,20 @@ pub const DEFAULT_SEEDS: SeedIndices = [0, 3, 9];
 /// Bytes of the crypt header that precedes an encrypted Wolf 2.x file's payload.
 pub const CRYPT_HEADER_SIZE: usize = 10;
 
-/// Wolf 2.x file obfuscation.
 pub mod v2_0 {
+    //! Use [`encrypt`] and [`decrypt`] on the payload of a Wolf 2.x file.
+    //! Keep the same three seed bytes for both calls.
+    //!
+    //! ```
+    //! use fenriir::crypt::datadecrypt::v2_0;
+    //!
+    //! let mut payload = *b"map data";
+    //! let seeds = [10, 20, 30];
+    //! v2_0::encrypt(&mut payload, seeds);
+    //! v2_0::decrypt(&mut payload, seeds);
+    //! assert_eq!(&payload, b"map data");
+    //! ```
+
     use super::MsvcRand;
 
     /// Byte strides of the three XOR passes.
@@ -63,8 +81,20 @@ pub mod v2_0 {
     }
 }
 
-/// Wolf 3.3 Pro `Game.dat` decryption.
 pub mod v3_3 {
+    //! Decrypt Wolf 3.3 Pro data with [`decrypt`]. Pass the entire file, including
+    //! its header, and select the seed indices for the file type. Use [`encrypt`]
+    //! with the same indices to write it back.
+    //!
+    //! ```no_run
+    //! use fenriir::crypt::{customrng::RngData, datadecrypt::{GAME_DAT_SEEDS, v3_3}};
+    //!
+    //! let mut bytes = std::fs::read("Game.dat")?;
+    //! let mut state = RngData::new();
+    //! v3_3::decrypt(&mut bytes, &mut state, GAME_DAT_SEEDS).ok_or("invalid Game.dat")?;
+    //! # Ok::<(), Box<dyn std::error::Error>>(())
+    //! ```
+
     use super::{Mt19937, RngData, RoundKey, SeedIndices, aes, aes_key_gen, gen_mt_seed};
 
     /// Bytes into the file at which the AES-encrypted body starts.
@@ -131,9 +161,10 @@ pub mod v3_3 {
 
     /// Undo the MT19937 layer and derive the AES seeds from what it reveals.
     ///
-    /// Returns `None` if `data` is too short to hold the header this reads.
+    /// Returns `None` if `data` is too short to hold the header this reads, or a seed index is not
+    /// below `0xA`.
     pub fn init(data: &mut [u8], seed_indices: SeedIndices) -> Option<Crypt> {
-        if data.len() < AES_DATA_OFFSET + 1 {
+        if data.len() < AES_DATA_OFFSET + 1 || seed_indices.iter().any(|&index| index >= 0xA) {
             return None;
         }
 
@@ -164,9 +195,9 @@ pub mod v3_3 {
     /// material is read straight off the plaintext header, which is where [`init`] would have
     /// found it after its MT pass.
     ///
-    /// Returns `None` if `data` is too short.
+    /// Returns `None` as [`init`] does.
     pub fn encrypt(data: &mut [u8], rd: &mut RngData, seed_indices: SeedIndices) -> Option<Crypt> {
-        if data.len() < AES_DATA_OFFSET + 1 {
+        if data.len() < AES_DATA_OFFSET + 1 || seed_indices.iter().any(|&index| index >= 0xA) {
             return None;
         }
 
@@ -185,38 +216,54 @@ pub mod v3_3 {
     }
 }
 
-/// Wolf 3.5 Pro `BasicData` decryption.
-///
-/// Bytes 15..143 of a protected file hold the 128-char hex digest the editor checks an entered
-/// protect key against. Decryption never reads it: the AES key comes from the header and a static
-/// salt alone. Traced in a debugger on 3.711 (every call into the editor's SHA-512 wrapper logged,
-/// then matched against the files it wrote), the digest is
-///
-/// ```text
-/// sha512::digest(sha512::hash(key ‖ K ‖ static_salt))
-/// ```
-///
-/// - `key` is the protect key as plain ASCII;
-/// - `static_salt` is [`static_salt`], the same one the AES key uses - though `K` turns out to be
-///   independent of it: four files of three different kinds have been confirmed sharing one `K`;
-/// - `K` is four bytes the editor derives per file, each only six bits wide (`0x20` plus the low
-///   six bits - every byte seen so far, 40 of them across ten files, falls in `0x20..=0x5F`).
-///   Files sharing a [`calc_dyn_salt`] value share `K`, and the editor recomputes it on load to
-///   check the key, so it comes from the file - but how is still unknown. It is built somewhere in
-///   a long chain of opaque-predicate-guarded decoy code that precedes the per-file dispatch call
-///   in `EditorPro.exe` 3.711 (not inside `FUN_009aab00`, which is shared, generic hash-wrapper
-///   machinery with no `K`-specific arithmetic of its own), and is not a simple byte-wise function
-///   of the dyn salt, nor any PRNG/seed/mapping combination tried against three full-header pairs.
-///
-/// Observed pairs, dyn salt -> `K`: `653cd20c -> 413f3528`, `705622b8 -> 3a304056`,
-/// `2c9af3e7 -> 532f3e24`, `4220c422 -> 2a402848`, `2b1dc7cf -> 535c273a`,
-/// `bb513170 -> 34585b4a`. Until `K` is derived, a key can be checked against a file only with that
-/// file's `K` in hand (or brute-forced per file via [`crate::pro::find_k`]), and the key itself
-/// stays unrecoverable.
-///
-/// [`calc_dyn_salt`]: crate::crypt::sha512::calc_dyn_salt
-/// [`static_salt`]: crate::crypt::datadecrypt::v3_5::FileKind::static_salt
+// Wolf 3.5 Pro `BasicData` decryption.
+//
+// Bytes 15..143 of a protected file hold the 128-char hex digest the editor checks an entered
+// protect key against. Decryption never reads it: the AES key comes from the header and a static
+// salt alone. Traced in a debugger on 3.711 (every call into the editor's SHA-512 wrapper logged,
+// then matched against the files it wrote), the digest is
+//
+// ```text
+// sha512::digest(sha512::hash(key ‖ K ‖ static_salt))
+// ```
+//
+// - `key` is the protect key as plain ASCII;
+// - `static_salt` is [`static_salt`], the same one the AES key uses - though `K` turns out to be
+//   independent of it: four files of three different kinds have been confirmed sharing one `K`;
+// - `K` is four bytes the editor derives per file, each only six bits wide (`0x20` plus the low
+//   six bits - every byte seen so far, 40 of them across ten files, falls in `0x20..=0x5F`).
+//   Files sharing a [`calc_dyn_salt`] value share `K`, and the editor recomputes it on load to
+//   check the key, so it comes from the file - but how is still unknown. It is built somewhere in
+//   a long chain of opaque-predicate-guarded decoy code that precedes the per-file dispatch call
+//   in `EditorPro.exe` 3.711 (not inside `FUN_009aab00`, which is shared, generic hash-wrapper
+//   machinery with no `K`-specific arithmetic of its own), and is not a simple byte-wise function
+//   of the dyn salt, nor any PRNG/seed/mapping combination tried against three full-header pairs.
+//
+// Observed pairs, dyn salt -> `K`: `653cd20c -> 413f3528`, `705622b8 -> 3a304056`,
+// `2c9af3e7 -> 532f3e24`, `4220c422 -> 2a402848`, `2b1dc7cf -> 535c273a`,
+// `bb513170 -> 34585b4a`. Until `K` is derived, a key can be checked against a file only with that
+// file's `K` in hand (or brute-forced per file via [`crate::pro::find_k`]), and the key itself
+// stays unrecoverable.
+//
+// [`calc_dyn_salt`]: crate::crypt::sha512::calc_dyn_salt
+// [`static_salt`]: crate::crypt::datadecrypt::v3_5::FileKind::static_salt
+
 pub mod v3_5 {
+    //! Check Wolf 3.5 Pro data with [`is_protected`]. Choose the matching [`FileKind`]
+    //! and call [`decrypt`] to get the payload offset. For a complete file with its
+    //! signature restored, use [`crate::pro::unprotect::v35_dat`].
+    //!
+    //! ```no_run
+    //! use fenriir::crypt::datadecrypt::v3_5::{self, FileKind};
+    //!
+    //! let mut data = std::fs::read("Game.dat")?;
+    //! if v3_5::is_protected(&data) {
+    //!     let start = v3_5::decrypt(&mut data, FileKind::GameDat).ok_or("invalid Game.dat")?;
+    //!     println!("{} payload bytes", data[start..].len());
+    //! }
+    //! # Ok::<(), Box<dyn std::error::Error>>(())
+    //! ```
+
     use super::{RoundKey, SeedIndices, XorShift32, aes, sha512};
 
     /// Bytes into the file at which the AES-encrypted body starts.

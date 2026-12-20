@@ -1,14 +1,6 @@
-//! The data-file encode side: every cipher's `encrypt` must be the exact inverse of its `decrypt`,
-//! so a file that was decoded can be put back as it was. `encrypt(decrypt(x)) == x` is the whole
-//! requirement, and nothing outside Wolf has an `encrypt` to compare against.
-
 use fenriir::crypt::{customrng::RngData, datadecrypt};
 
 /// A deterministic filler: `len` bytes of a small LCG started at `seed`.
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-)]
 fn fill(len: usize, seed: u32) -> Vec<u8> {
     let mut s = seed;
     (0..len)
@@ -37,8 +29,6 @@ fn assert_same(what: &str, want: &[u8], got: &[u8]) {
     );
 }
 
-// --------------------------------------------------------------- v2.0
-
 #[test]
 fn v2_0_encrypt_is_the_inverse() {
     const SEEDS: [[u8; 3]; 3] = [[1, 2, 3], [0x11, 0x22, 0x33], [0, 0, 0]];
@@ -53,8 +43,6 @@ fn v2_0_encrypt_is_the_inverse() {
         assert_same(&format!("v2_0 seeds {seeds:?}"), &want, &data);
     }
 }
-
-// --------------------------------------------------------------- v3.3
 
 #[test]
 fn v3_3_encrypt_is_the_inverse() {
@@ -78,8 +66,6 @@ fn v3_3_encrypt_is_the_inverse() {
         assert_same(&format!("v3_3 seed {seed}"), &want, &data);
     }
 }
-
-// --------------------------------------------------------------- v3.5
 
 #[test]
 fn v3_5_encrypt_is_the_inverse() {
@@ -105,8 +91,6 @@ fn v3_5_encrypt_is_the_inverse() {
         assert_same(&format!("v3_5 {kind:?}"), &want, &data);
     }
 }
-
-// --------------------------------------------------------------- lz4
 
 #[test]
 fn lz4_matches_reference() {

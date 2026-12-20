@@ -1,14 +1,19 @@
-//! Turning a key string into the XOR keystream DXA archives are obfuscated with.
+//! Apply DXA's XOR encryption. Derive the key with [`create_v5`] for versions 1-6 or
+//! [`create_v8`] for 7-8. Call [`apply`] again at the same stream position to undo it.
+//! [`Archive::read`](super::Archive::read) handles positions for you.
 //!
-//! Two unrelated schemes, one per format generation:
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
 //!
-//! - v1-v6 ([`create_v5`]) tile the key string to 12 bytes and mangle each byte with a fixed
-//!   per-position recipe.
-//! - v7-v8 ([`create_v8`]) take two CRC32s, one over the even-indexed bytes of the key string and
-//!   one over the odd, and lay 4 + 3 of those bytes down as a 7-byte key.
+//! ```
+//! use fenriir::dxa::key;
 //!
-//! [`apply`] is the XOR itself. Its `position` argument is a *logical* stream position, not a file
-//! offset, and which value gets passed is load-bearing - see [`apply`].
+//! let key = key::create_v8(b"demo");
+//! let mut data = *b"example";
+//! key::apply(&mut data, &key, 0);
+//! key::apply(&mut data, &key, 0);
+//! assert_eq!(&data, b"example");
+//! ```
 
 /// Keystream length for DXA v7 and v8.
 pub const KEY_BYTES_V8: usize = 7;

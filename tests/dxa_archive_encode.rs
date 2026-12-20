@@ -1,13 +1,3 @@
-//! Whole-archive re-packing, held to the same bar as the codecs: **byte-identical to DxLib**.
-//!
-//! `fixtures/dxa_v6.bin` and `fixtures/dxa_v8.bin` are archives DxLib itself built from a tree the
-//! harness chose to hit the awkward paths - an empty file, an incompressible one, an 80 KB one
-//! that triggers the split-Huffman layout, mixed-case names that change the v8 per-file key, and a
-//! `game.dat` carrying Wolf's anti-extraction notice.
-//!
-//! v5 has no encoder fixture: `DXArchive_VER5::EncodeArchive` crashes in a 64-bit Unicode build
-//! (see `tools/dxlib-vectors/dxa_vectors.cpp`), so nothing known-good exists to compare with.
-
 use fenriir::dxa::Archive;
 
 /// Say where two buffers first differ, so a failure names an offset rather than a length.
@@ -32,8 +22,6 @@ fn assert_same(what: &str, want: &[u8], got: &[u8]) {
         &got[lo..hi]
     );
 }
-
-// ---------------------------------------------------------------- archives
 
 /// Open an archive, rebuild it untouched, and demand the same bytes back.
 fn rebuilds_identically(what: &str, bytes: &[u8], key: &[u8]) {
@@ -92,8 +80,6 @@ fn an_edited_entry_survives_a_repack() {
     assert!(found, "the edited entry is not in the repack");
 }
 
-// ------------------------------------------------------ building from scratch
-
 mod from_scratch {
     use super::assert_same;
     use fenriir::dxa::{
@@ -103,10 +89,6 @@ mod from_scratch {
     };
 
     /// The same mix of shapes the C++ harness builds its trees from.
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "Fixture values are bounded or intentionally reduced to wire-format bytes."
-    )]
     fn tree() -> Vec<(&'static [u8], Vec<u8>)> {
         let repetitive = |len: usize| -> Vec<u8> {
             let pattern = b"WOLF RPG Editor data block; ";
@@ -220,8 +202,6 @@ mod from_scratch {
         }
     }
 }
-
-// ------------------------------------------ archives DxLib checked for us
 
 /// The other direction of verification: `fixtures/pack_v{5,6,8}.bin` are archives *this crate*
 /// packed, and the manifests beside them are what DxLib's own `DecodeArchive` got out of them.

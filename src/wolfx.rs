@@ -1,21 +1,36 @@
-//! Cracking `.wolfx` asset files.
+//! Read `.wolfx` assets.
 //!
-//! Wolf Pro can encrypt individual assets into `.wolfx` files, keyed on three things the game
-//! sets from its own event scripts: a **decrypt key** (a `SetWolfxKey` Pro command), a **magic
-//! string** (some `SetString` value) and a **magic int** (some `SetVariable` value). None of them
-//! is stored in the file.
+//! Use [`decrypt`] if you know the key, string and integer. Otherwise call
+//! [`Dictionary::harvest`] on common events and map pages, then reuse the dictionary with
+//! [`crack`]. With `std`, `game::wolfx_dictionary` collects values for a whole game. This
+//! example uses only common events.
 //!
-//! That sounds hopeless, and it is not, because the file says *which* string and int it wants -
-//! by index, into the game's own variables. So the attack is not a brute force but a dictionary
-//! lookup: read the game's scripts, collect every string and integer it ever assigns, and try the
-//! handful that match the indices. [`Dictionary::harvest`] builds that dictionary; [`crack`] uses it.
+//! ```no_run
+//! use fenriir::{rpg::{coder::{Decoded, FileType}, common_events::CommonEvents}, wolfx};
 //!
-//! The cipher itself is a plain XOR against a 256-byte blob, so decryption and encryption are the
-//! same operation. What makes it awkward is how the blob is derived: a 64-byte blob from the key,
-//! an FNV-1 hash of that mixed with four header bytes, an LCG expansion to 256 bytes, and then a
-//! second pass mixing in the magic string and int.
+//! let bytes = std::fs::read("CommonEvent.dat")?;
+//! let file = Decoded::load(&bytes, FileType::CommonEvent, None)?;
+//! let scripts = CommonEvents::parse(&mut file.cursor())?;
+//! let mut dictionary = wolfx::Dictionary::new();
+//! for event in &scripts.events {
+//!     dictionary.harvest(&event.commands);
+//! }
+//!
+//! let asset = std::fs::read("Title.png.wolfx")?;
+//! let image = wolfx::crack(&asset, &dictionary, None)?;
+//! std::fs::write("Title.png", image.payload())?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
-use crate::{error::WolfxError, rpg::command::Command};
+use crate::{
+    error::{WolfError, WolfxError},
+    rpg::{
+        coder::{Decoded, FileType},
+        command::Command,
+        common_events::CommonEvents,
+        map::Map,
+    },
+};
 use alloc::{
     collections::{BTreeMap, BTreeSet},
     vec::Vec,
@@ -137,24 +152,15 @@ pub fn validate_checksum(payload: &[u8], checksum: &[u8; 5]) -> bool {
 
 /// [`validate_checksum`] over a payload of `len` bytes, read one sample at a time. `len` must not
 /// be zero.
+#[allow(clippy::cast_precision_loss)]
 fn samples_match(len: usize, checksum: [u8; 5], byte_at: impl Fn(usize) -> u8) -> bool {
     // The precision the cast can lose is the point: it is what the C++ does, and the sample
     // positions have to come out the same.
-    #[allow(clippy::cast_precision_loss)]
     let final_idx = (len - 1) as f64;
     (0..5u8).all(|i| {
         let at = (final_idx * 0.25 * f64::from(i)) as usize;
         at < len && byte_at(at) == checksum[usize::from(i)]
     })
-}
-
-/// What a file asks for, once its first bytes are decrypted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Request {
-    /// Which of the game's string variables holds the magic string, or `None` when it wants none.
-    pub string_index: Option<u32>,
-    /// Where the payload starts.
-    pub data_offset: usize,
 }
 
 /// A cracked file.
@@ -202,6 +208,32 @@ impl Dictionary {
             string_values: BTreeMap::new(),
             int_values: BTreeMap::new(),
         }
+    }
+
+    /// [`Self::harvest`] over every command of a decoded map or common-event file. Other kinds add nothing.
+    ///
+    /// # Errors
+    ///
+    /// Whatever [`Map::parse`] or [`CommonEvents::parse`] reports.
+    pub fn harvest_decoded(&mut self, decoded: &Decoded<'_>) -> Result<(), WolfError> {
+        let mut cursor = decoded.cursor();
+        match decoded.file_type() {
+            FileType::Map => {
+                let map = Map::parse(&mut cursor)?;
+                self.harvest(
+                    map.events
+                        .iter()
+                        .flat_map(|event| &event.pages)
+                        .flat_map(|page| &page.commands),
+                );
+            }
+            FileType::CommonEvent => {
+                let events = CommonEvents::parse(&mut cursor)?;
+                self.harvest(events.events.iter().flat_map(|event| &event.commands));
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Record every value `commands` assign to a string or numeric variable, and every `.wolfx` key

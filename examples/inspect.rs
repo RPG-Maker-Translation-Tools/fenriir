@@ -1,27 +1,10 @@
-//! A tour of the high-level API: open a game, decode its data files, parse each one.
-//!
-//! ```text
-//! cargo run --release --example inspect -- <game dir>
-//! ```
-//!
-//! This is the `game` module end to end - `Game::open` finds the data folder and its archives,
-//! `DataFiles::load` reads and decrypts every recognised file, `decode_all` undoes each one's own
-//! encryption and compression, and the four `parse_*` functions turn the result into typed data.
-//! Nothing is written to disk.
-//!
-//! For the lower-level pieces underneath this - opening one archive directly, decoding a single
-//! file - see the crate's other examples and `game.rs` itself.
-
 use fenriir::{
     game::{DataFiles, DecodedFile, Game, parse_common_events, parse_database, parse_game_dat, parse_map},
     rpg::coder::FileType,
 };
 use std::path::Path;
 
-#[allow(
-    clippy::option_if_let_else,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
+#[allow(clippy::option_if_let_else)]
 fn main() {
     let dir = std::env::args().nth(1).unwrap_or_else(|| {
         eprintln!("usage: inspect <game dir>");
@@ -51,10 +34,10 @@ fn main() {
 
     // A database is two files, so its .dat is matched against its .project by name before either
     // is parsed.
-    let projects: std::collections::HashMap<&str, &DecodedFile<'_>> = decoded
+    let projects: std::collections::HashMap<String, &DecodedFile<'_>> = decoded
         .iter()
         .filter(|file| file.file_type == FileType::Project)
-        .map(|file| (file.name, file))
+        .map(|file| (file.name.to_ascii_lowercase(), file))
         .collect();
 
     for file in &decoded {
@@ -77,7 +60,7 @@ fn main() {
             FileType::GameDat => parse_game_dat(file.name, &file.decoded).map(|g| format!("title {:?}", g.title)),
             FileType::DataBase => {
                 let project_file = fenriir::game::project_name(file.name);
-                match projects.get(project_file.as_str()) {
+                match projects.get(&project_file.to_ascii_lowercase()) {
                     Some(project) => parse_database(file.name, &file.decoded, &project.decoded)
                         .map(|d| format!("{} types", d.types.len())),
                     None => Ok("no matching .project; skipped".to_owned()),

@@ -1,20 +1,3 @@
-//! Check that decode -> parse -> write reproduces a game's files byte for byte.
-//!
-//! ```text
-//! cargo run --release --example fixture_check -- <game dir, or a folder of games>
-//! ```
-//!
-//! This is the writers' acceptance bar. Every map, database, common-event file and `Game.dat` in
-//! the game is decoded, parsed, and written back out; the result has to equal the decoded bytes
-//! exactly. Anything that differs is reported with the offset it first differs at and the bytes
-//! on either side, since that is what locates a writer bug.
-//!
-//! The archives are then unpacked and repacked, and each file re-encrypted from its decoded form,
-//! which is the other half of the round trip: those have to equal the bytes that were on disk.
-//! Every `Save/*.sav` is decrypted and re-encrypted the same way.
-//!
-//! Nothing is written to disk.
-
 use fenriir::{
     dxa::{Archive, detect},
     game::{DataFiles, DecodedFile, Game, project_name},
@@ -67,13 +50,19 @@ fn only_padding_differs(archive: &Archive<'_>, want: &[u8], got: &[u8]) -> Optio
         return None;
     }
 
+    let kb = archive.head().huffman_encode_kb;
+    let split = u64::from(kb) * 1024;
     let mut gaps: Vec<(u64, u64)> = Vec::new();
     for entry in archive.entries() {
         let head = entry.head();
-        let stored = head
-            .huff_press_data_size
-            .or(head.press_data_size)
-            .unwrap_or(head.data_size);
+        let plain_size = head.press_data_size.unwrap_or(head.data_size);
+        let stored = match head.huff_press_data_size {
+            Some(huff_size) if kb != fenriir::dxa::header::HUFFMAN_WHOLE_FILE && plain_size > split * 2 => {
+                huff_size + (plain_size - split * 2)
+            }
+            Some(huff_size) => huff_size,
+            None => plain_size,
+        };
         let end = archive.data_start() + head.data_address + stored;
         gaps.push((end, (end + 3) & !3));
     }
@@ -124,10 +113,7 @@ fn main() -> ExitCode {
 /// A folder that is no game and holds none comes back as itself, so that `check` reports it.
 #[must_use]
 pub fn discover(dir: &Path) -> Vec<std::path::PathBuf> {
-    #[allow(
-        clippy::similar_names,
-        reason = "Keep the existing explicit API and format-oriented organization."
-    )]
+    #[allow(clippy::similar_names)]
     fn walk(dir: &Path, in_game: bool, out: &mut Vec<std::path::PathBuf>) {
         let is_game = Game::open(dir).is_ok_and(|game| !in_game || game.has_executable());
         if is_game {
@@ -160,10 +146,7 @@ pub fn discover(dir: &Path) -> Vec<std::path::PathBuf> {
 /// # Errors
 ///
 /// When `dir` is not a game at all.
-#[allow(
-    clippy::too_many_lines,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
+#[allow(clippy::too_many_lines)]
 pub fn check(dir: &Path) -> Result<usize, String> {
     let game = Game::open(dir).map_err(|err| format!("cannot open {}: {err}", dir.display()))?;
 
@@ -185,10 +168,10 @@ pub fn check(dir: &Path) -> Result<usize, String> {
     };
 
     // A database is two files that have to be parsed together.
-    let projects: HashMap<&str, &DecodedFile<'_>> = decoded
+    let projects: HashMap<String, &DecodedFile<'_>> = decoded
         .iter()
         .filter(|file| file.file_type == FileType::Project)
-        .map(|file| (file.name, file))
+        .map(|file| (file.name.to_ascii_lowercase(), file))
         .collect();
 
     let mut checked = 0usize;
@@ -232,7 +215,7 @@ pub fn check(dir: &Path) -> Result<usize, String> {
             }
             FileType::DataBase => {
                 let project_file = project_name(file.name);
-                let Some(project) = projects.get(project_file.as_str()) else {
+                let Some(project) = projects.get(&project_file.to_ascii_lowercase()) else {
                     println!("MISMATCH {} has no {project_file} beside it", file.name);
                     failed += 1;
                     continue;
@@ -247,7 +230,7 @@ pub fn check(dir: &Path) -> Result<usize, String> {
 
                 // Both halves have to come back, so check them together.
                 let dat_ok = report(file.name, want, &database.dump_dat(was_encrypted));
-                let project_ok = report(&project_file, project.decoded.bytes(), &database.dump_project());
+                let project_ok = report(project.name, project.decoded.bytes(), &database.dump_project());
 
                 checked += 1;
                 if !project_ok {

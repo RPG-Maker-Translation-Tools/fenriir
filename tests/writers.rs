@@ -1,7 +1,3 @@
-//! The writers' building blocks, checked on small models built by hand: what a `Sink` writes, a
-//! `Cursor` reads back, and the quirks a file must keep to survive the trip. Whole real games go
-//! through `tests/real_game.rs`.
-
 use fenriir::rpg::{
     bytes::Bytes,
     coder::{Cursor, Sink},
@@ -126,10 +122,6 @@ fn make_command(kind: CommandKind, args: Vec<u32>, strings: Vec<&'static [u8]>) 
 }
 
 #[test]
-#[allow(
-    clippy::assert_is_empty,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 fn command_displayed_text_extracts_text_by_kind() {
     use fenriir::rpg::command::PictureKind;
 

@@ -31,14 +31,21 @@ button.onclick = async () => {
                 status.value = entry.pathLossy + ": " + event.name + " → " + name.value;
                 event.name = name.value;
                 const bytes = dump(map, FileType.Map, { wasEncrypted: decoded.wasEncrypted });
-                const builder = archive.rebuild();
-                builder.replace(entry.path, decoded.encode(bytes));
-                const link = document.createElement("a");
-                link.href = URL.createObjectURL(new Blob([builder.finish()]));
-                link.download = "edited.wolf";
-                link.click();
-                setTimeout(() => URL.revokeObjectURL(link.href), 1000);
-                return;
+                let builder = archive.rebuild();
+                try {
+                    builder.replace(entry.path, decoded.encode(bytes));
+                    const ready = builder;
+                    builder = null; // finish() consumes the builder even if it throws.
+                    const packed = ready.finish();
+                    const link = document.createElement("a");
+                    link.href = URL.createObjectURL(new Blob([packed]));
+                    link.download = "edited.wolf";
+                    link.click();
+                    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+                    return;
+                } finally {
+                    builder?.free();
+                }
             } finally {
                 decoded.free();
             }

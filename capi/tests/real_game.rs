@@ -1,10 +1,3 @@
-//! The round trip through the C API over real games, all in memory: archive -> decoded file -> JSON
-//! -> bytes -> encoded file -> builder -> archive, and the same bytes come back.
-//!
-//! Set `FENRIIR_TEST_GAME` as `tests/real_game.rs` of the Rust crate takes it: a game folder, or a
-//! folder holding games at any depth, or several of either separated the way `PATH` is. Nothing is
-//! compared against stored hashes: each game is its own reference. Without the variable the test
-//! is skipped.
 #![cfg(feature = "std")]
 
 mod common;
@@ -212,10 +205,7 @@ unsafe fn only_padding_differs(archive: *const FenriirArchive, want: &[u8], got:
 }
 
 /// Every data file of one archive through the C API, then the archive repacked with them.
-#[allow(
-    clippy::option_if_let_else,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
+#[allow(clippy::option_if_let_else)]
 unsafe fn check_archive(bytes: &[u8], extra_key: Option<&[u8]>, failures: &mut Vec<String>, name: &str) {
     unsafe {
         let mut fail = |what: String| failures.push(format!("{name}: {what}"));

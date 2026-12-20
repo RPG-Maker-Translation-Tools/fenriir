@@ -1,10 +1,18 @@
-//! The save's copy of the game's variable database (`CDataBase`).
+//! Read a save's variable database. [`VariableType::values`] yields field indices
+//! and values for one row. Look up field names in the game's `CDataBase.project`.
 //!
-//! Wolf keeps a game's own state - gold, an actor's HP and level, the items held - in a database
-//! the author defines, and a save holds every row of it. The save does not name any of it: a type
-//! is just the `i`-th type of `CDataBase.project`, a row the `j`-th row, a field its index in the
-//! type's field list. What the save does carry is each type's field kinds, which is enough to read
-//! the rows.
+//! ```no_run
+//! use fenriir::rpg::save::Save;
+//!
+//! let bytes = std::fs::read("Save/Save01.sav")?;
+//! let save = Save::parse(&bytes)?;
+//! for group in &save.variables.types.0 {
+//!     for (field, value) in group.values(0) {
+//!         println!("Type {}, field {field}: {value:?}", group.data_id);
+//!     }
+//! }
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use super::wire::{List32, Text32, Wire};
 use crate::{

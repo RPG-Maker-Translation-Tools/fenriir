@@ -1,7 +1,3 @@
-#![allow(
-    clippy::missing_const_for_fn,
-    reason = "wasm-bindgen exports cannot be const functions."
-)]
 //! Data files: decoding them, turning them into JavaScript objects and back, and putting the
 //! encryption and compression back on.
 //!
@@ -10,26 +6,16 @@
 //! out as the file's bytes. A parsed value borrows from the decoded buffer it came from, but is
 //! turned into a `JsValue` inside the same call, and `serde_wasm_bindgen` only ever produces owned
 //! bytes on the way back, which is why none of this needs the handle machinery the C API has.
+//!
+//! ```js
+//! const decoded = new api.Decoded(bytes, api.FileType.Map);
+//! const map = decoded.parse();
+//! decoded.free();
+//! ```
 
-#![allow(
-    clippy::float_cmp,
-    reason = "Exact equality is required for round trips or generated wasm bindings."
-)]
-#![allow(
-    clippy::missing_errors_doc,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::must_use_candidate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::use_self,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 use crate::{
     error::{Failure, Result},
-    js::{from_model, options_or_default, to_model},
+    js::{DumpOptionsParam, from_model, integer, options_or_default, to_model},
 };
 use fenriir::rpg::{
     coder::{Cursor, Decoded as CoderDecoded, FileType as CoderFileType, Step},
@@ -39,6 +25,7 @@ use fenriir::rpg::{
     encoder::DataFile,
     game_dat::{self, GameDat},
     map::{self, Map},
+    save::{RawSave, Save},
 };
 use serde::Deserialize;
 use wasm_bindgen::prelude::*;
@@ -83,21 +70,27 @@ impl From<CoderFileType> for FileType {
 
 /// What a dump needs to know about the file it will replace.
 #[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct DumpOptions {
     /// The file's magic was consumed by decryption, so the writer must not put it back. Take it
     /// from `Decoded#wasEncrypted`. Ignored for a map.
-    was_encrypted: bool,
+    was_encrypted: Option<bool>,
     /// Strip the Wolf 3.5 Pro protection layer from descriptions (common events, databases) before
     /// writing. `Game.dat`'s size fields are always brought up to date.
-    fix_pro35: bool,
+    fix_pro35: Option<bool>,
 }
 
 impl DumpOptions {
     const FIELDS: [&'static str; 2] = ["wasEncrypted", "fixPro35"];
-}
 
-// ---------------------------------------------------------------------------- decoded files
+    fn was_encrypted(&self) -> bool {
+        self.was_encrypted.unwrap_or(false)
+    }
+
+    fn fix_pro35(&self) -> bool {
+        self.fix_pro35.unwrap_or(false)
+    }
+}
 
 /// A data file with its encryption and compression undone, and everything needed to put them back.
 ///
@@ -110,6 +103,10 @@ pub struct Decoded {
 impl Decoded {
     pub(crate) const fn from_coder(inner: CoderDecoded<'static>) -> Self {
         Self { inner }
+    }
+
+    pub(crate) const fn inner(&self) -> &CoderDecoded<'static> {
+        &self.inner
     }
 
     pub(crate) fn load(bytes: &[u8], file_type: CoderFileType, proj_key: Option<u16>) -> Result<Self> {
@@ -128,33 +125,43 @@ impl Decoded {
 
     /// A map, the common events or `Game.dat`, parsed.
     fn model(&self) -> Result<JsValue> {
-        let mut cursor = self.cursor();
-        match self.file_type() {
-            CoderFileType::Map => to_model(&Map::parse(&mut cursor)?),
-            CoderFileType::CommonEvent => to_model(&CommonEvents::parse(&mut cursor)?),
-            CoderFileType::GameDat => to_model(&GameDat::parse(&mut cursor, self.inner.was_encrypted())?),
-            CoderFileType::DataBase | CoderFileType::Project | CoderFileType::TileSetData => {
-                Err(Failure::out_of_range(
-                    "a database needs both halves (Decoded.parseDatabase), and a tileset has no parser",
-                ))
-            }
-        }
+        coder_model(&self.inner)
     }
 }
 
-/// The two decoded halves of a database, parsed into one object.
-/// A project key from JavaScript, taken as a `u32` so that a number outside 16 bits is refused
-/// instead of wrapping into some other key.
-fn proj_key_arg(key: Option<u32>) -> Result<Option<u16>> {
-    key.map(|key| u16::try_from(key).map_err(|_| Failure::invalid("projKey must be between 0 and 65535")))
-        .transpose()
+fn coder_model(decoded: &CoderDecoded<'_>) -> Result<JsValue> {
+    let mut cursor = decoded.cursor();
+    match decoded.file_type() {
+        CoderFileType::Map => to_model(&Map::parse(&mut cursor)?),
+        CoderFileType::CommonEvent => to_model(&CommonEvents::parse(&mut cursor)?),
+        CoderFileType::GameDat => to_model(&GameDat::parse(&mut cursor, decoded.was_encrypted())?),
+        CoderFileType::DataBase | CoderFileType::Project | CoderFileType::TileSetData => Err(Failure::out_of_range(
+            "a database needs both halves (Decoded.parseDatabase), and a tileset has no parser",
+        )),
+    }
 }
 
-fn database_model(dat: &Decoded, project: &Decoded) -> Result<JsValue> {
+/// A project key from JavaScript, validated as a non-negative 16-bit integer so `NaN`, `Infinity`,
+/// fractions, and numbers outside `0..=65535` are refused instead of wrapping.
+fn proj_key_arg(key: Option<f64>) -> Result<Option<u16>> {
+    key.map(|key| {
+        let value = integer(key, "projKey")?;
+        u16::try_from(value).map_err(|_| Failure::invalid("projKey must be between 0 and 65535"))
+    })
+    .transpose()
+}
+
+/// The two decoded halves of a database, parsed into one object.
+fn database_model(dat: &CoderDecoded<'_>, project: &CoderDecoded<'_>) -> Result<JsValue> {
+    if dat.file_type() != CoderFileType::DataBase || project.file_type() != CoderFileType::Project {
+        return Err(Failure::out_of_range(
+            "database parsing requires a DataBase .dat and a Project .project",
+        ));
+    }
     to_model(&Database::parse(
         &mut dat.cursor(),
         &mut project.cursor(),
-        dat.inner.was_encrypted(),
+        dat.was_encrypted(),
     )?)
 }
 
@@ -166,7 +173,7 @@ impl Decoded {
     /// `projKey` is only used for `FileType.Project`, which cannot be decoded without the key from
     /// its paired `.dat` - pass the `projKey` of that `.dat`'s `Decoded`, or `projectKey(dat)`.
     #[wasm_bindgen(constructor)]
-    pub fn new(bytes: &[u8], file_type: FileType, proj_key: Option<u32>) -> Result<Decoded> {
+    pub fn new(bytes: &[u8], file_type: FileType, proj_key: Option<f64>) -> Result<Self> {
         Self::load(bytes, file_type.into(), proj_key_arg(proj_key)?)
     }
 
@@ -259,8 +266,8 @@ impl Decoded {
     /// A database is two files and neither is readable alone: the `.project` holds the schema, the
     /// `.dat` the values, and a Pro `.project` is obfuscated with a key only the `.dat` reveals.
     #[wasm_bindgen(js_name = parseDatabase)]
-    pub fn parse_database(dat: &Decoded, project: &Decoded) -> Result<JsValue> {
-        database_model(dat, project)
+    pub fn parse_database(dat: &Self, project: &Self) -> Result<JsValue> {
+        database_model(&dat.inner, &project.inner)
     }
 
     /// Describe every command in a map or a common-event file: where it is, what kind it is, the
@@ -297,21 +304,21 @@ impl Decoded {
     }
 }
 
-// ---------------------------------------------------------------------------------- stateless
-
 /// Undo a data file's own encryption and compression, without keeping any state.
 ///
 /// `projKey` is only used for `FileType.Project` - pass what `projectKey` returned for its `.dat`.
 #[wasm_bindgen]
-pub fn decode(bytes: &[u8], file_type: FileType, proj_key: Option<u32>) -> Result<Vec<u8>> {
-    Ok(Decoded::load(bytes, file_type.into(), proj_key_arg(proj_key)?)?.payload())
+pub fn decode(bytes: &[u8], file_type: FileType, proj_key: Option<f64>) -> Result<Vec<u8>> {
+    Ok(CoderDecoded::load(bytes, file_type.into(), proj_key_arg(proj_key)?)?
+        .bytes()
+        .to_vec())
 }
 
 /// The key a database's `.project` half needs, read out of its `.dat`, or `undefined` when the
 /// file carries none.
 #[wasm_bindgen(js_name = projectKey)]
 pub fn project_key(dat: &[u8]) -> Result<Option<u16>> {
-    Ok(Decoded::load(dat, CoderFileType::DataBase, None)?.inner.proj_key())
+    Ok(CoderDecoded::load(dat, CoderFileType::DataBase, None)?.proj_key())
 }
 
 /// Parse one data file into a JavaScript object, straight from the bytes the archive held.
@@ -321,15 +328,12 @@ pub fn project_key(dat: &[u8]) -> Result<Option<u16>> {
 #[wasm_bindgen]
 pub fn parse(bytes: &[u8], file_type: FileType) -> Result<JsValue> {
     let file_type = CoderFileType::from(file_type);
-    if matches!(
-        file_type,
-        CoderFileType::DataBase | CoderFileType::Project | CoderFileType::TileSetData
-    ) {
+    if !file_type.parses_alone() {
         return Err(Failure::out_of_range(
             "a database needs both halves (parseDatabase), and a tileset has no parser",
         ));
     }
-    Decoded::load(bytes, file_type, None)?.model()
+    coder_model(&CoderDecoded::load(bytes, file_type, None)?)
 }
 
 /// Parse a database from both of its files, straight from the bytes the archive held.
@@ -337,8 +341,8 @@ pub fn parse(bytes: &[u8], file_type: FileType) -> Result<JsValue> {
 /// The `.dat` is decoded first, because a Pro `.project` is obfuscated with a key only it reveals.
 #[wasm_bindgen(js_name = parseDatabase)]
 pub fn parse_database(dat: &[u8], project: &[u8]) -> Result<JsValue> {
-    let dat = Decoded::load(dat, CoderFileType::DataBase, None)?;
-    let project = Decoded::load(project, CoderFileType::Project, dat.inner.proj_key())?;
+    let dat = CoderDecoded::load(dat, CoderFileType::DataBase, None)?;
+    let project = CoderDecoded::load(project, CoderFileType::Project, dat.proj_key())?;
     database_model(&dat, &project)
 }
 
@@ -350,8 +354,8 @@ pub fn parse_database(dat: &[u8], project: &[u8]) -> Result<JsValue> {
 /// `{ wasEncrypted, fixPro35 }`, both false by default. Databases are written by
 /// `dumpDatabaseDat` and `dumpDatabaseProject`.
 #[wasm_bindgen]
-pub fn dump(value: JsValue, file_type: FileType, options: Option<JsValue>) -> Result<Vec<u8>> {
-    let options: DumpOptions = options_or_default(options, &DumpOptions::FIELDS)?;
+pub fn dump(value: JsValue, file_type: FileType, options: Option<DumpOptionsParam>) -> Result<Vec<u8>> {
+    let options: DumpOptions = options_or_default(options.map(JsValue::from), &DumpOptions::FIELDS)?;
 
     Ok(match CoderFileType::from(file_type) {
         CoderFileType::Map => {
@@ -362,7 +366,7 @@ pub fn dump(value: JsValue, file_type: FileType, options: Option<JsValue>) -> Re
         CoderFileType::CommonEvent => {
             let mut events: CommonEvents<'static> = from_model(value)?;
             events.validate()?;
-            if options.fix_pro35 {
+            if options.fix_pro35() {
                 events.fix_pro35_descriptions();
             }
             events.dump()
@@ -370,8 +374,8 @@ pub fn dump(value: JsValue, file_type: FileType, options: Option<JsValue>) -> Re
         CoderFileType::GameDat => {
             let mut game_dat: GameDat<'static> = from_model(value)?;
             game_dat.validate()?;
-            game_dat.fix_up(options.was_encrypted);
-            game_dat.dump(options.was_encrypted)
+            game_dat.fix_up(options.was_encrypted());
+            game_dat.dump(options.was_encrypted())
         }
         CoderFileType::DataBase | CoderFileType::Project | CoderFileType::TileSetData => {
             return Err(Failure::out_of_range(
@@ -384,7 +388,7 @@ pub fn dump(value: JsValue, file_type: FileType, options: Option<JsValue>) -> Re
 fn database_value(value: JsValue, options: &DumpOptions) -> Result<Database<'static>> {
     let mut database: Database<'static> = from_model(value)?;
     database.validate()?;
-    if options.fix_pro35 {
+    if options.fix_pro35() {
         database.fix_pro35_descriptions();
     }
     Ok(database)
@@ -392,27 +396,23 @@ fn database_value(value: JsValue, options: &DumpOptions) -> Result<Database<'sta
 
 /// Write a database's `.dat` half (the values) back out. `options` is as for `dump`.
 #[wasm_bindgen(js_name = dumpDatabaseDat)]
-pub fn dump_database_dat(value: JsValue, options: Option<JsValue>) -> Result<Vec<u8>> {
-    let options: DumpOptions = options_or_default(options, &DumpOptions::FIELDS)?;
-    Ok(database_value(value, &options)?.dump_dat(options.was_encrypted))
+pub fn dump_database_dat(value: JsValue, options: Option<DumpOptionsParam>) -> Result<Vec<u8>> {
+    let options: DumpOptions = options_or_default(options.map(JsValue::from), &DumpOptions::FIELDS)?;
+    Ok(database_value(value, &options)?.dump_dat(options.was_encrypted()))
 }
 
 /// Write a database's `.project` half (the schema) back out. `options` is as for `dump`.
 #[wasm_bindgen(js_name = dumpDatabaseProject)]
-pub fn dump_database_project(value: JsValue, options: Option<JsValue>) -> Result<Vec<u8>> {
-    let options: DumpOptions = options_or_default(options, &DumpOptions::FIELDS)?;
+pub fn dump_database_project(value: JsValue, options: Option<DumpOptionsParam>) -> Result<Vec<u8>> {
+    let options: DumpOptions = options_or_default(options.map(JsValue::from), &DumpOptions::FIELDS)?;
     Ok(database_value(value, &options)?.dump_project())
 }
-
-// ---------------------------------------------------------------------------------- commands
 
 /// The name of a command kind, or `"Other"` for a code the library does not know.
 #[wasm_bindgen(js_name = commandKindName)]
 pub fn command_kind_name(code: u32) -> String {
     CommandKind::from_code(code).name().to_owned()
 }
-
-// ----------------------------------------------------------------------------------- magics
 
 /// The magic a file type opens with, in its Shift-JIS or UTF-8 form. Rejects types without one
 /// (a `.project`, a tileset) with code `OutOfRange`.
@@ -428,9 +428,30 @@ pub fn magic(file_type: FileType, is_utf8: bool) -> Result<Vec<u8>> {
         }
     };
 
-    let mut bytes = magic.bytes.to_vec();
-    if is_utf8 {
-        bytes[magic.utf8_index] = 0x55;
-    }
-    Ok(bytes)
+    Ok(magic.encoded(is_utf8))
+}
+
+/// Read a `.sav` file into a JavaScript object. Text is a string where it is UTF-8 and a list of
+/// bytes where it is not, and keeps the NUL that ends it.
+///
+/// 64-bit values above `Number.MAX_SAFE_INTEGER` (such as entries in `part4.wide` for version
+/// `>= 0x8A`) serialize as `BigInt`.
+#[wasm_bindgen(js_name = parseSave)]
+pub fn parse_save(bytes: &[u8]) -> Result<JsValue> {
+    to_model(&Save::parse(bytes)?)
+}
+
+/// Write a save from `parseSave`'s object back, encrypted and ready for the game. An edit that does
+/// not fit the format throws.
+#[wasm_bindgen(js_name = dumpSave)]
+pub fn dump_save(value: JsValue) -> Result<Vec<u8>> {
+    let save: Save = from_model(value)?;
+    save.validate()?;
+    Ok(save.dump())
+}
+
+/// A save's decrypted and decompressed payload, not read into records.
+#[wasm_bindgen(js_name = savePayload)]
+pub fn save_payload(bytes: &[u8]) -> Result<Vec<u8>> {
+    Ok(RawSave::parse(bytes)?.payload)
 }

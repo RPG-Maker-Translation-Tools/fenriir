@@ -2,10 +2,12 @@
 //!
 //! Whatever parses must survive the round trips a translation makes: its dump reads back to the same dump, and so
 //! does its JSON.
+
 use fenriir::rpg::{
     coder::{Cursor, Decoded, FileType},
     common_events::CommonEvents,
     database::Database,
+    encoder::DataFile,
     game_dat::GameDat,
     map::Map,
     save::{RawSave, Save},
@@ -46,6 +48,14 @@ fn main() {
     });
 }
 
+fn reencode_round_trip(decoded: &Decoded<'_>, file_type: FileType, key: Option<u16>) {
+    let reencoded = DataFile::from_decoded(decoded)
+        .finish()
+        .expect("decoded file re-encodes");
+    let back = Decoded::load(&reencoded, file_type, key).expect("re-encoded file decodes");
+    assert!(back.bytes() == decoded.bytes(), "DataFile round trip");
+}
+
 fn single_files(data: &[u8]) {
     // A project key, for the files that need one, taken from the last byte without consuming it.
     let key = data
@@ -53,23 +63,26 @@ fn single_files(data: &[u8]) {
         .filter(|&&byte| byte & 0x80 != 0)
         .map(|&byte| u16::from(byte) * 257);
 
-    if let Ok(decoded) = Decoded::load(data, FileType::Map, None)
-        && let Ok(map) = Map::parse(&mut decoded.cursor())
-    {
-        let utf8 = decoded.is_utf8();
-        stable!("map", map, Map, |v| v.dump(), |bytes| Map::parse(&mut Cursor::new(
-            bytes, utf8
-        )));
+    if let Ok(decoded) = Decoded::load(data, FileType::Map, None) {
+        reencode_round_trip(&decoded, FileType::Map, None);
+        if let Ok(map) = Map::parse(&mut decoded.cursor()) {
+            let utf8 = decoded.is_utf8();
+            stable!("map", map, Map, |v| v.dump(), |bytes| Map::parse(&mut Cursor::new(
+                bytes, utf8
+            )));
+        }
     }
-    if let Ok(decoded) = Decoded::load(data, FileType::CommonEvent, None)
-        && let Ok(events) = CommonEvents::parse(&mut decoded.cursor())
-    {
-        let utf8 = decoded.is_utf8();
-        stable!("common events", events, CommonEvents, |v| v.dump(), |bytes| {
-            CommonEvents::parse(&mut Cursor::new(bytes, utf8))
-        });
+    if let Ok(decoded) = Decoded::load(data, FileType::CommonEvent, None) {
+        reencode_round_trip(&decoded, FileType::CommonEvent, None);
+        if let Ok(events) = CommonEvents::parse(&mut decoded.cursor()) {
+            let utf8 = decoded.is_utf8();
+            stable!("common events", events, CommonEvents, |v| v.dump(), |bytes| {
+                CommonEvents::parse(&mut Cursor::new(bytes, utf8))
+            });
+        }
     }
     if let Ok(decoded) = Decoded::load(data, FileType::GameDat, None) {
+        reencode_round_trip(&decoded, FileType::GameDat, None);
         let encrypted = decoded.was_encrypted();
         if let Ok(game_dat) = GameDat::parse(&mut decoded.cursor(), encrypted) {
             let utf8 = decoded.is_utf8();
@@ -78,8 +91,14 @@ fn single_files(data: &[u8]) {
             });
         }
     }
-    let _ = Decoded::load(data, FileType::Project, key);
-    let _ = Decoded::load(data, FileType::TileSetData, None);
+    if let Ok(decoded) = Decoded::load(data, FileType::Project, key) {
+        reencode_round_trip(&decoded, FileType::Project, key);
+    }
+    if let Ok(decoded) = Decoded::load(data, FileType::TileSetData, None) {
+        reencode_round_trip(&decoded, FileType::TileSetData, None);
+    }
+    // The Wolf 2.x reading a non-Pro game's tileset falls back to.
+    let _ = Decoded::load_legacy(data, FileType::TileSetData);
 }
 
 /// A database is two files: the input is `.dat`, `.project`, then the `u16` length of the `.dat`.

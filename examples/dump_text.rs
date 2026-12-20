@@ -1,20 +1,3 @@
-//! Extract every piece of displayed text from a game: maps and common events alike.
-//!
-//! ```text
-//! cargo run --release --example dump_text -- <game dir>
-//! ```
-//!
-//! [`Command::displayed_text`] is the single place that knows which command kinds carry text a
-//! player would see, and which of their string arguments hold it - a `Message`, the options of a
-//! `Choices`, a text `Picture`, and so on. This example just walks every command in the game and
-//! prints what that function returns, which is the shape a translation-patch tool would build on.
-//!
-//! Text is actually decoded here, not escaped: `Map`/`CommonEvents` carry `is_utf8`, which is the
-//! file's own magic declaring its encoding - UTF-8 for Wolf 3.x, Shift-JIS otherwise - so this
-//! uses what the file itself says rather than guessing. That is the one place this crate's own
-//! rule (never transcode) is deliberately set aside: the *library* has no business assuming a
-//! code page, but a *tool* built on it is allowed to read the flag the library already exposes.
-
 use fenriir::{
     game::{DataFiles, Game, parse_common_events, parse_map},
     rpg::{coder::FileType, command::Command},
@@ -64,8 +47,12 @@ fn main() {
     for file in &decoded {
         match file.file_type {
             FileType::Map => {
-                let Ok(map) = parse_map(file.name, &file.decoded) else {
-                    continue;
+                let map = match parse_map(file.name, &file.decoded) {
+                    Ok(map) => map,
+                    Err(err) => {
+                        eprintln!("warning: skipping {}: {err}", file.name);
+                        continue;
+                    }
                 };
                 for event in &map.events {
                     for (page_index, page) in event.pages.iter().enumerate() {
@@ -75,8 +62,12 @@ fn main() {
                 }
             }
             FileType::CommonEvent => {
-                let Ok(common) = parse_common_events(file.name, &file.decoded) else {
-                    continue;
+                let common = match parse_common_events(file.name, &file.decoded) {
+                    Ok(common) => common,
+                    Err(err) => {
+                        eprintln!("warning: skipping {}: {err}", file.name);
+                        continue;
+                    }
                 };
                 for event in &common.events {
                     let location = format!("{}:{}", file.name, decode(&event.name, common.is_utf8));

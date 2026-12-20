@@ -1,23 +1,18 @@
-//! Working with a Wolf game on disk.
+//! Explore a game directory with [`Game::open`].
 //!
-//! Everything else in this crate takes byte slices and returns values; this module is the one
-//! place that knows about the filesystem. It is deliberately thin and self-contained, so it can
-//! be lifted into a command-line tool without dragging the rest of the crate along.
-//!
-//! What it does not do is as important as what it does. UberWolf's equivalent changes the process
-//! working directory while extracting, keeps its decode state in globals, and shells out to
-//! itself to survive a wrong key. None of that happens here: output paths are passed explicitly,
-//! state belongs to values, and a wrong key is an ordinary `Err`.
+//! Use [`Game::archives`] to preview the archives and [`Game::extract_all`] to unpack them. To
+//! inspect scripts in memory, use [`DataFiles::load`] and [`DataFiles::decode_all`]. Pass `&[]`
+//! to try built-in keys.
 //!
 //! ```no_run
 //! use fenriir::game::Game;
 //!
-//! let game = Game::open(r"C:\games\some-wolf-game")?;
-//! for archive in game.archives() {
-//!     println!("{}", archive.display());
+//! let game = Game::open("MyGame")?;
+//! for path in game.archives() {
+//!     println!("{}", path.display());
 //! }
-//! game.extract_all(r"C:\out", &[])?;
-//! # Ok::<(), fenriir::game::GameError>(())
+//! game.extract_all("unpacked", &[])?;
+//! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
 use crate::{
@@ -42,7 +37,7 @@ use alloc::{
 };
 use core::fmt::Write;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
@@ -288,6 +283,8 @@ impl Game {
                 })
             })?
             .to_vec();
+        // `detect` trusts a declared crypt version, so prove the key opens the archive.
+        Archive::open(&bytes, &key).map_err(failed)?;
         Ok((bytes, ArchiveKey(key)))
     }
 
@@ -322,19 +319,18 @@ impl Game {
             return Ok(archive.detach().attach(bytes));
         }
 
-        let key = match detected.key() {
-            Some(key) => key,
-            None => {
-                if pro_key.is_none() {
-                    let key = self.pro_archive_key().ok_or_else(|| {
-                        failed(DxaError::Undecryptable {
-                            what: "Wolf Pro archive, but no key carrier in the data folder",
-                        })
-                    })??;
-                    *pro_key = Some(key.key_buffer());
-                }
-                pro_key.as_deref().unwrap_or_default()
+        let key = if let Some(key) = detected.key() {
+            key
+        } else {
+            if pro_key.is_none() {
+                let key = self.pro_archive_key().ok_or_else(|| {
+                    failed(DxaError::Undecryptable {
+                        what: "Wolf Pro archive, but no key carrier in the data folder",
+                    })
+                })??;
+                *pro_key = Some(key.key_buffer());
             }
+            pro_key.as_deref().unwrap_or_default()
         };
         Archive::open_owned(bytes, key).map_err(failed)
     }
@@ -363,6 +359,7 @@ impl Game {
         // Keyed by the lowercased path: Windows and macOS would write `A.png` and `a.png` to one
         // file, and the game treats those names as one too.
         let mut written = HashSet::new();
+        let mut folders = HashSet::new();
         let mut pro_key = None;
 
         for archive_path in self.data_archives() {
@@ -373,14 +370,27 @@ impl Game {
                 None => out_dir.to_owned(),
             };
 
-            // Within one archive a repeat is a clash; across archives it is an override.
-            let mut seen = HashSet::new();
-            for entry in archive.entries() {
+            // Every name is checked before the first file is written, so a bad entry leaves nothing
+            // of this archive behind. Within one archive a repeat is a clash; across archives it is
+            // an override.
+            let entries = archive.entries();
+            let mut seen = HashSet::with_capacity(entries.len());
+            let mut targets = Vec::with_capacity(entries.len());
+            for entry in entries {
                 let target = safe_join(&folder, &entry.path, archive.char_code_format())?;
-                if !seen.insert(target.to_string_lossy().to_lowercase()) {
+                if !seen.insert(lowercase_name(&target.to_string_lossy())) {
                     return Err(GameError::Collision(String::from_utf8_lossy(&entry.path).into_owned()));
                 }
+                targets.push(target);
+            }
+            // This archive's files join the earlier ones, so a folder of this archive is also checked against
+            // a file an earlier archive wrote, and the other way round.
+            written.extend(seen);
+            if has_file_dir_clash(&written, &mut folders, &targets) {
+                return Err(GameError::Collision(alloc::format!("{}", archive_path.display())));
+            }
 
+            for (entry, target) in entries.iter().zip(targets) {
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent).map_err(|source| GameError::Io {
                         path: parent.to_owned(),
@@ -395,11 +405,33 @@ impl Game {
 
                 fs::write(&target, data).map_err(|source| GameError::Io { path: target, source })?;
             }
-            written.extend(seen);
         }
 
         Ok(written.len())
     }
+}
+
+/// The key two names are compared by: the game and Windows treat names differing only in case as one.
+fn lowercase_name(name: &str) -> String {
+    name.to_lowercase()
+}
+
+/// Whether one target is a folder another needs as a file, which fails halfway through writing. `files` holds the
+/// lowercased paths of every file written so far, this archive's included, and `folders` those of every folder,
+/// which the targets' own folders are added to.
+fn has_file_dir_clash(files: &HashSet<String>, folders: &mut HashSet<String>, targets: &[PathBuf]) -> bool {
+    for target in targets {
+        for parent in target.ancestors().skip(1) {
+            let key = lowercase_name(&parent.to_string_lossy());
+            if files.contains(&key) {
+                return true;
+            }
+            folders.insert(key);
+        }
+    }
+    targets
+        .iter()
+        .any(|target| folders.contains(&lowercase_name(&target.to_string_lossy())))
 }
 
 /// The folder an archive's entries belong in: the one it is named for, or `None` for a
@@ -421,22 +453,23 @@ impl ArchiveKey {
     }
 }
 
-/// Join `name` onto `base`, refusing anything that would escape it.
+/// Join `name` onto `base`, refusing anything Windows could not store as a plain file name.
 ///
-/// Archive filenames come from an untrusted file, so `..`, drive letters and the names Windows would
-/// write somewhere else have to be rejected rather than normalised away.
+/// Wolf is Windows-only, so every platform holds archive names to Windows' rules and an archive extracts the same
+/// everywhere. Archive filenames come from an untrusted file, so `.`, `..`, drive letters, the characters
+/// `<>"|?*:`, control bytes, trailing dots and spaces, and device names have to be rejected rather than normalised
+/// away. The rules apply to the name as it is written, after decoding, so a Shift-JIS trail byte that is ASCII is
+/// not mistaken for a forbidden character.
 fn safe_join(base: &Path, name: &[u8], code_page: u32) -> Result<PathBuf, GameError> {
     let refuse = || GameError::UnsafePath(String::from_utf8_lossy(name).into_owned());
     let mut out = base.to_owned();
 
     for part in split_path(name, code_page) {
-        if part == b"." {
-            continue;
-        }
-        if part == b".." || part.contains(&b':') || is_windows_alias(part) {
+        let written = file_name(part, code_page);
+        if part.contains(&0) || !is_windows_name(written.as_bytes()) {
             return Err(refuse());
         }
-        out.push(file_name(part, code_page).as_ref());
+        out.push(written.as_ref());
     }
 
     if out == base {
@@ -446,25 +479,51 @@ fn safe_join(base: &Path, name: &[u8], code_page: u32) -> Result<PathBuf, GameEr
     Ok(out)
 }
 
-/// Whether Windows would write `part` to another file than its own name says: it drops trailing
-/// dots and spaces, so `x.` and `x` are one file, and a device name (`CON`, `NUL`, `COM1`, ...)
-/// is the device whatever extension follows it, so the data would vanish.
-fn is_windows_alias(part: &[u8]) -> bool {
-    const DEVICES: [&[u8]; 4] = [b"CON", b"PRN", b"AUX", b"NUL"];
+/// Characters Windows forbids in a name, besides the separators and the bytes 0 to 31.
+const WINDOWS_FORBIDDEN: &[u8] = b"<>\"|?*:";
 
-    if matches!(part.last(), Some(b'.' | b' ')) {
-        return true;
+/// Device names Windows reserves in every directory, compared without case. `COM1`-`COM9` and `LPT1`-`LPT9` are
+/// matched separately; the superscript forms are listed as UTF-8.
+const WINDOWS_DEVICES: [&[u8]; 12] = [
+    b"CON",
+    b"PRN",
+    b"AUX",
+    b"NUL",
+    b"CONIN$",
+    b"CONOUT$",
+    b"COM\xC2\xB9",
+    b"COM\xC2\xB2",
+    b"COM\xC2\xB3",
+    b"LPT\xC2\xB9",
+    b"LPT\xC2\xB2",
+    b"LPT\xC2\xB3",
+];
+
+/// Whether Windows stores `part` as a plain file name of its own: not `.` or `..`, none of the forbidden
+/// characters, no trailing dot or space (Windows drops them, so `x.` and `x` would be one file), and not a device
+/// (the part before the first period, ignoring trailing spaces, names the device whatever follows).
+fn is_windows_name(part: &[u8]) -> bool {
+    if part.is_empty()
+        || part == b"."
+        || part == b".."
+        || part
+            .iter()
+            .any(|&byte| byte < b' ' || WINDOWS_FORBIDDEN.contains(&byte))
+        || matches!(part.last(), Some(b'.' | b' '))
+    {
+        return false;
     }
 
     let stem = part
-        .split(|byte| *byte == b'.')
+        .split(|&byte| byte == b'.')
         .next()
         .unwrap_or_default()
         .trim_ascii_end();
-    let numbered =
-        |prefix: &[u8; 3]| matches!(stem, [a, b, c, b'1'..=b'9'] if [*a, *b, *c].eq_ignore_ascii_case(prefix));
+    let numbered = stem.len() == 4
+        && (stem[..3].eq_ignore_ascii_case(b"COM") || stem[..3].eq_ignore_ascii_case(b"LPT"))
+        && matches!(stem[3], b'1'..=b'9');
 
-    DEVICES.iter().any(|device| stem.eq_ignore_ascii_case(device)) || numbered(b"COM") || numbered(b"LPT")
+    !numbered && !WINDOWS_DEVICES.iter().any(|device| stem.eq_ignore_ascii_case(device))
 }
 
 /// The file name one path component is written under, as [`Game::extract_all`] describes.
@@ -524,8 +583,8 @@ pub fn entry_name(path: &[u8], code_page: u32) -> String {
 /// paired `.project`, and Wolf's own tooling skips it too.
 // These match on the whole name, not just the extension: several kinds are told apart by their
 // full filename, and the name has already been lowercased.
-#[allow(clippy::case_sensitive_file_extension_comparisons)]
 #[must_use]
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
 pub fn classify(name: &str) -> Option<FileType> {
     let lower = name.to_ascii_lowercase();
     // An archive entry may use either separator.
@@ -541,7 +600,7 @@ pub fn classify(name: &str) -> Option<FileType> {
         Some(FileType::TileSetData)
     } else if base.ends_with("database.dat") {
         Some(FileType::DataBase)
-    } else if base.ends_with(".project") {
+    } else if base.ends_with("database.project") {
         Some(FileType::Project)
     } else {
         None
@@ -584,13 +643,42 @@ fn walk_data_files(dir: &Path, prefix: &str, out: &mut Vec<(String, FileType, Ve
     Ok(())
 }
 
+/// Whether `name` is the `.project` that pairs with the database `.dat` named `dat_name`.
+#[must_use]
+pub fn is_project_for(name: &str, file_type: FileType, dat_name: &str) -> bool {
+    file_type == FileType::Project && name.eq_ignore_ascii_case(&project_name(dat_name))
+}
+
+/// Whether `name` is the database `.dat` that pairs with the `.project` named `project`.
+#[must_use]
+pub fn is_dat_of(name: &str, file_type: FileType, project: &str) -> bool {
+    file_type == FileType::DataBase && project_name(name).eq_ignore_ascii_case(project)
+}
+
+/// The key a database `.dat`'s bytes carry for its `.project`. `None` when they do not decode or carry none.
+#[must_use]
+pub fn dat_project_key(dat: &[u8]) -> Option<u16> {
+    Decoded::load(dat, FileType::DataBase, None).ok()?.proj_key()
+}
+
+/// Whether a file that is neither a `.project` nor a tileset decodes as Wolf Pro; `None` for those two kinds and for
+/// a file that does not decode. These are the siblings [`legacy_tileset_fallback`] weighs.
+#[must_use]
+pub fn sibling_is_pro(bytes: &[u8], file_type: FileType) -> Option<bool> {
+    if matches!(file_type, FileType::Project | FileType::TileSetData) {
+        return None;
+    }
+    Decoded::load(bytes, file_type, None)
+        .ok()
+        .map(|sibling| sibling.is_pro())
+}
+
 /// Which of `files` is the `.project` that pairs with the database named `dat_name`.
 #[must_use]
 pub fn project_index(files: &[(String, FileType, Vec<u8>)], dat_name: &str) -> Option<usize> {
-    let wanted = project_name(dat_name);
     files
         .iter()
-        .position(|(name, file_type, _)| *file_type == FileType::Project && name.eq_ignore_ascii_case(&wanted))
+        .position(|(name, file_type, _)| is_project_for(name, *file_type, dat_name))
 }
 
 /// The key the `.project` named `project` needs, read out of its paired `.dat`.
@@ -598,20 +686,21 @@ pub fn project_index(files: &[(String, FileType, Vec<u8>)], dat_name: &str) -> O
 /// `None` when there is no such `.dat`, when it does not decode, or when it carries no key.
 #[must_use]
 pub fn project_key_for(files: &[(String, FileType, Vec<u8>)], project: &str) -> Option<u16> {
-    let (_, _, dat) = files.iter().find(|(name, file_type, _)| {
-        *file_type == FileType::DataBase && project_name(name).eq_ignore_ascii_case(project)
-    })?;
-    Decoded::load(dat, FileType::DataBase, None).ok()?.proj_key()
+    let (_, _, dat) = files
+        .iter()
+        .find(|(name, file_type, _)| is_dat_of(name, *file_type, project))?;
+    dat_project_key(dat)
 }
 
 /// Decode one file out of `files`, pairing a `.project` with its `.dat` and falling back to
-/// [`Decoded::load_legacy`] for a `TileSetData.dat` in a non-Pro game.
+/// [`Decoded::load_legacy`] for a `TileSetData.dat` in a non-Pro game (see [`legacy_tileset_fallback`]).
 ///
 /// # Errors
 ///
-/// Whatever [`Decoded::load`] reports.
+/// [`WolfError::Invalid`] when `index` is past the end of `files`, otherwise whatever
+/// [`Decoded::load`] reports.
 pub fn decode_file(files: &[(String, FileType, Vec<u8>)], index: usize) -> Result<Decoded<'_>, WolfError> {
-    let (name, file_type, bytes) = &files[index];
+    let (name, file_type, bytes) = files.get(index).ok_or(WolfError::Invalid { what: "file index" })?;
     let proj_key = if *file_type == FileType::Project {
         project_key_for(files, name)
     } else {
@@ -620,23 +709,30 @@ pub fn decode_file(files: &[(String, FileType, Vec<u8>)], index: usize) -> Resul
 
     let decoded = Decoded::load(bytes, *file_type, proj_key);
     if *file_type == FileType::TileSetData && decoded.as_ref().map_or(true, Decoded::is_pro) {
-        let (mut has_siblings, mut pro_game) = (false, false);
-        for (_, kind, raw) in files {
-            if !matches!(kind, FileType::Project | FileType::TileSetData)
-                && let Ok(sibling) = Decoded::load(raw, *kind, None)
-            {
-                has_siblings = true;
-                pro_game |= sibling.is_pro();
-                if pro_game {
-                    break;
-                }
-            }
-        }
-        if has_siblings && !pro_game {
+        let siblings = files.iter().filter_map(|(_, kind, raw)| sibling_is_pro(raw, *kind));
+        if legacy_tileset_fallback(siblings) {
             return Decoded::load_legacy(bytes, *file_type);
         }
     }
     decoded
+}
+
+/// Whether a tileset that failed or looked Pro should fall back to legacy Wolf 2.x decoding.
+///
+/// A tileset has no parser to tell a 2.x crypt header that happens to carry the Pro marker from a
+/// real Pro one, so it follows the rest of the game: one generation per game. `siblings` yields
+/// [`Decoded::is_pro`] of every non-project, non-tileset file that decoded; the answer is true when
+/// there is at least one and none is Pro. This is the single copy of the rule: [`decode_file`],
+/// [`DataFiles::decode_all`] and the Python binding all call it.
+pub fn legacy_tileset_fallback(siblings: impl IntoIterator<Item = bool>) -> bool {
+    let mut has_siblings = false;
+    for is_pro in siblings {
+        if is_pro {
+            return false;
+        }
+        has_siblings = true;
+    }
+    has_siblings
 }
 
 /// Every data file of a game, decoded and ready to parse.
@@ -644,11 +740,86 @@ pub fn decode_file(files: &[(String, FileType, Vec<u8>)], index: usize) -> Resul
 /// Holding the decoded buffers is what lets the parsed values borrow rather than copy, and it is
 /// also what makes a database readable: its `.project` half needs a key from its `.dat`, so both
 /// have to be in hand at once.
+#[derive(Default)]
 pub struct DataFiles {
     files: Vec<(String, FileType, Vec<u8>)>,
+    /// Lowercased names that came from archives, which loose files do not replace.
+    packed: BTreeSet<String>,
+    /// Lowercased names of every file, so [`DataFiles::add`] only searches the list for a name it has.
+    seen: BTreeSet<String>,
 }
 
 impl DataFiles {
+    /// An empty set, to fill with [`Self::add_archive`] and [`Self::add`] when the game is not on disk.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            files: Vec::new(),
+            packed: BTreeSet::new(),
+            seen: BTreeSet::new(),
+        }
+    }
+
+    /// Add a loose data file, replacing one of the same name, ignoring case. `\` is read as `/`.
+    ///
+    /// Returns `false` for a name that is not a data file, or that an archive already holds.
+    pub fn add(&mut self, name: &str, bytes: Vec<u8>) -> bool {
+        let Some(file_type) = classify(name) else { return false };
+        let name = name.replace('\\', "/");
+        let lower = lowercase_name(&name);
+        if self.packed.contains(&lower) {
+            return false;
+        }
+
+        if !self.seen.insert(lower.clone()) {
+            let at = self.files.partition_point(|(have, ..)| have.as_str() < name.as_str());
+            if let Some(slot) = self.files.get_mut(at)
+                && slot.0 == name
+            {
+                slot.2 = bytes;
+                return true;
+            }
+            self.files.retain(|(have, ..)| lowercase_name(have) != lower);
+        }
+        let at = self.files.partition_point(|(have, ..)| have.as_str() < name.as_str());
+        self.files.insert(at, (name, file_type, bytes));
+        true
+    }
+
+    /// Add the data files of an archive, under `folder` when it has one (see [`archive_folder`]). They replace files
+    /// of the same name, ignoring case. Returns how many the archive holds.
+    ///
+    /// # Errors
+    ///
+    /// The first [`DxaError`] a file fails to read with, and [`DxaError::Corrupt`] for two data files whose
+    /// names differ only in case, as [`Game::extract_all`] refuses them; nothing is added then.
+    pub fn add_archive(&mut self, archive: &Archive<'_>, folder: Option<&str>) -> Result<usize, DxaError> {
+        let mut found = Vec::new();
+        let mut names = BTreeSet::new();
+        for entry in archive.entries() {
+            let name = entry_name(&entry.path, archive.char_code_format());
+            let Some(file_type) = classify(&name) else { continue };
+            let name = match folder {
+                Some(folder) => alloc::format!("{folder}/{name}"),
+                None => name,
+            };
+            if !names.insert(lowercase_name(&name)) {
+                return Err(DxaError::Corrupt {
+                    what: "two data files share a name",
+                });
+            }
+            found.push((name, file_type, archive.read(entry)?));
+        }
+
+        let added = found.len();
+        self.files.retain(|(name, ..)| !names.contains(&lowercase_name(name)));
+        self.files.append(&mut found);
+        self.files.sort_by(|a, b| a.0.cmp(&b.0));
+        self.seen.extend(names.iter().cloned());
+        self.packed.extend(names);
+        Ok(added)
+    }
+
     /// Read every data file out of a game's archives - or, if it ships none, straight off disk.
     ///
     /// A game distributed unpacked (a developer's own project folder, rather than a build DxLib
@@ -662,58 +833,76 @@ impl DataFiles {
     ///
     /// [`GameError::Io`] or [`GameError::Archive`].
     pub fn load(game: &Game, extra_keys: &[&[u8]]) -> Result<Self, GameError> {
-        let mut files = Vec::new();
+        let mut out = Self::new();
+        let mut pro_key = None;
+        for archive_path in game.data_archives() {
+            let archive = game.open_data_archive(archive_path, read(archive_path)?, extra_keys, &mut pro_key)?;
+            let folder = archive_folder(archive_path).map(OsStr::to_string_lossy);
+            out.add_archive(&archive, folder.as_deref())
+                .map_err(|source| GameError::Archive {
+                    path: archive_path.to_owned(),
+                    source,
+                })?;
+        }
 
-        if game.data_archives().next().is_none() {
-            walk_data_files(game.data_folder(), "", &mut files)?;
-        } else {
-            let mut pro_key = None;
-            for archive_path in game.data_archives() {
-                let archive = game.open_data_archive(archive_path, read(archive_path)?, extra_keys, &mut pro_key)?;
-                // Named as the loose layout names them: under the folder the archive stands for.
-                let folder = archive_folder(archive_path).map(OsStr::to_string_lossy);
-
-                let mut found = Vec::new();
-                for entry in archive.entries() {
-                    let name = entry_name(&entry.path, archive.char_code_format());
-                    let Some(file_type) = classify(&name) else { continue };
-                    let name = match &folder {
-                        Some(folder) => alloc::format!("{folder}/{name}"),
-                        None => name,
-                    };
-
-                    let data = archive.read(entry).map_err(|source| GameError::Archive {
-                        path: archive_path.to_owned(),
-                        source,
-                    })?;
-                    found.push((name, file_type, data));
-                }
-
-                // A later archive's file replaces an earlier one of the same name, as in the wasm
-                // `DataFiles::addArchive`, so a name never appears twice.
-                let names: HashSet<String> = found.iter().map(|(name, ..)| name.to_ascii_lowercase()).collect();
-                files.retain(|(name, ..)| !names.contains(&name.to_ascii_lowercase()));
-                files.append(&mut found);
-            }
-
-            // Per-folder encryption leaves the unselected folders loose beside the archives. Archive
-            // entries win a name clash. A game whose archive sits in the root has no loose layout
-            // to find here, and walking the root would double-count an extracted `Data/`.
-            if game.data_folder() != game.root() {
-                let archived = files.len();
-                let mut loose = Vec::new();
-                walk_data_files(game.data_folder(), "", &mut loose)?;
-                loose.retain(|(name, ..)| {
-                    !files[..archived]
-                        .iter()
-                        .any(|(have, ..)| have.eq_ignore_ascii_case(name))
-                });
-                files.append(&mut loose);
+        // Loose files count when the game is unpacked, or keeps them beside its archives in `Data`.
+        if game.data_archives().next().is_none() || game.data_folder() != game.root() {
+            let mut loose = Vec::new();
+            walk_data_files(game.data_folder(), "", &mut loose)?;
+            for (name, _, bytes) in loose {
+                out.add(&name, bytes);
             }
         }
 
-        files.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(Self { files })
+        Ok(out)
+    }
+
+    /// Decode the database `.dat` at `index` and its `.project`, to pass to [`parse_database`]. `None` when there
+    /// is no file at `index`, or no `.project` for it.
+    ///
+    /// # Errors
+    ///
+    /// [`GameError::Data`] for the half that does not decode.
+    #[must_use]
+    #[allow(clippy::type_complexity)]
+    pub fn decode_database(&self, index: usize) -> Option<Result<(Decoded<'_>, Decoded<'_>), GameError>> {
+        let (name, _, bytes) = self.files.get(index)?;
+        let (project_name, _, project) = &self.files[project_index(&self.files, name)?];
+        let failed = |name: &str, source| GameError::Data {
+            path: name.to_owned(),
+            source,
+        };
+
+        Some((|| {
+            let dat = Decoded::load(bytes, FileType::DataBase, None).map_err(|source| failed(name, source))?;
+            let project = Decoded::load(project, FileType::Project, dat.proj_key())
+                .map_err(|source| failed(project_name, source))?;
+            Ok((dat, project))
+        })())
+    }
+
+    /// The keys `.wolfx` files are cracked with, gathered from the maps and common events. No other file is decoded,
+    /// so a broken one elsewhere does not matter.
+    ///
+    /// # Errors
+    ///
+    /// [`GameError::Data`] for a map or common event file that does not decode or parse.
+    pub fn wolfx_dictionary(&self) -> Result<crate::wolfx::Dictionary, GameError> {
+        let mut decoded = Vec::new();
+        for (name, file_type, bytes) in &self.files {
+            if matches!(file_type, FileType::Map | FileType::CommonEvent) {
+                decoded.push(DecodedFile {
+                    name,
+                    file_type: *file_type,
+                    decoded: Decoded::load(bytes, *file_type, None).map_err(|source| GameError::Data {
+                        path: name.clone(),
+                        source,
+                    })?,
+                    raw: bytes,
+                });
+            }
+        }
+        wolfx_dictionary(&decoded)
     }
 
     /// The raw contents of every data file found, as `(name, kind, bytes)`.
@@ -753,16 +942,14 @@ impl DataFiles {
             results.push(Some(decoded));
         }
 
-        // A tileset has no parser to tell a 2.x crypt header that happens to carry the Pro marker
-        // from a real Pro one, so it follows the rest of the game: one generation per game.
-        let (mut has_siblings, mut pro_game) = (false, false);
-        for ((_, file_type, _), result) in self.files.iter().zip(&results) {
-            if let (false, Some(Ok(decoded))) = (matches!(file_type, FileType::Project | FileType::TileSetData), result)
-            {
-                has_siblings = true;
-                pro_game |= decoded.is_pro();
-            }
-        }
+        // Same rule as `decode_file`, without decoding the siblings again.
+        let fallback_legacy_tileset = legacy_tileset_fallback(self.files.iter().zip(&results).filter_map(
+            |((_, file_type, _), result)| match (file_type, result) {
+                (FileType::Project | FileType::TileSetData, _) => None,
+                (_, Some(Ok(decoded))) => Some(decoded.is_pro()),
+                _ => None,
+            },
+        ));
 
         let mut out = Vec::with_capacity(self.files.len());
         for ((name, file_type, bytes), result) in self.files.iter().zip(results) {
@@ -771,8 +958,7 @@ impl DataFiles {
                 Decoded::load(bytes, *file_type, key)
             });
             if *file_type == FileType::TileSetData
-                && has_siblings
-                && !pro_game
+                && fallback_legacy_tileset
                 && decoded.as_ref().map_or(true, Decoded::is_pro)
             {
                 decoded = Decoded::load_legacy(bytes, *file_type);
@@ -810,13 +996,16 @@ pub struct DecodedFile<'a> {
 /// The `.project` that pairs with a `.dat`.
 #[must_use]
 pub fn project_name(dat_name: &str) -> String {
-    let mut out = String::from(dat_name);
-    if out.to_ascii_lowercase().ends_with(".dat") {
-        let keep = out.len() - 4;
-        out.truncate(keep);
-        out.push_str(".project");
+    String::from_utf8(project_name_bytes(dat_name.as_bytes())).unwrap_or_default()
+}
+
+/// [`project_name`] for a name that is still in the game's code page.
+#[must_use]
+pub fn project_name_bytes(dat_name: &[u8]) -> Vec<u8> {
+    match dat_name.split_last_chunk::<4>() {
+        Some((stem, extension)) if extension.eq_ignore_ascii_case(b".dat") => [stem, b".project"].concat(),
+        _ => dat_name.to_vec(),
     }
-    out
 }
 
 impl Game {
@@ -872,25 +1061,25 @@ pub fn is_carrier(path: &Path) -> bool {
 ///
 /// [`GameError::Data`] for the first file that does not parse.
 pub fn wolfx_dictionary(decoded: &[DecodedFile<'_>]) -> Result<crate::wolfx::Dictionary, GameError> {
+    wolfx_dictionary_of(decoded.iter().map(|file| (file.name, file.file_type, &file.decoded)))
+}
+
+/// [`wolfx_dictionary`] over `(name, kind, decoded)` triples, for a caller that holds its decoded files in some other
+/// shape than [`DecodedFile`]. Kinds other than maps and common events are skipped.
+///
+/// # Errors
+///
+/// [`GameError::Data`] for the first file that does not parse.
+pub fn wolfx_dictionary_of<'a>(
+    files: impl IntoIterator<Item = (&'a str, FileType, &'a Decoded<'a>)>,
+) -> Result<crate::wolfx::Dictionary, GameError> {
     let mut dictionary = crate::wolfx::Dictionary::new();
 
-    for file in decoded {
-        match file.file_type {
-            FileType::Map => {
-                let map = parse_map(file.name, &file.decoded)?;
-                dictionary.harvest(
-                    map.events
-                        .iter()
-                        .flat_map(|event| &event.pages)
-                        .flat_map(|page| &page.commands),
-                );
-            }
-            FileType::CommonEvent => {
-                let events = parse_common_events(file.name, &file.decoded)?;
-                dictionary.harvest(events.events.iter().flat_map(|event| &event.commands));
-            }
-            _ => {}
-        }
+    for (name, _, decoded) in files {
+        dictionary.harvest_decoded(decoded).map_err(|source| GameError::Data {
+            path: name.to_owned(),
+            source,
+        })?;
     }
 
     Ok(dictionary)

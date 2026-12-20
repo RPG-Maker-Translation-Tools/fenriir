@@ -1,26 +1,19 @@
-//! Wolf Pro: recovering its keys and removing its protection.
+//! Open Wolf Pro archives with the key from a carrier file such as `Game.wolf`.
+//! Use [`dxarc_key`] and pass [`ArchiveKey::key_buffer`] to the archive reader.
 //!
-//! Wolf's paid edition does two extra things to a game. It derives a **per-game archive key**
-//! rather than using one of the editor's built-in ones, hiding the material in a carrier file in
-//! the data folder; and it encrypts the `BasicData` files with a **protection key** - the password
-//! the editor asks for when opening the project.
+//! For the separate editor password, use [`protection_key`] on v1 or v2 `Game.dat`.
+//! Version 3.5 stores only a hash. Use [`find_k_in_file`] to check a candidate.
 //!
-//! Both are recoverable, up to a point:
+//! ```no_run
+//! use fenriir::{dxa::Archive, pro};
 //!
-//! | Pro version | Archive key | Protection key |
-//! |---|---|---|
-//! | v1 | [`dxarc_key`], sampled from the carrier at a stride | [`protection_key`], XOR against a fixed seed |
-//! | v2 | [`dxarc_key`], two AES passes | [`protection_key`], searched out of a tiled blob |
-//! | v3.5 | [`dxarc_key`] (CC2 variant, from the file's size alone) | **not recoverable** - only a hash is stored |
-//!
-//! Which version a file uses is read off its own first bytes; nothing has to be supplied.
-//!
-//! Wolf 3.5's protection key cannot be pulled back out of the hash, but a *candidate* key can be
-//! checked against it: [`find_k`] brute-forces the one other unknown the hash depends on, which is
-//! enough to confirm a remembered key reopens a project even though it cannot find an unknown one.
-//!
-//! [`unprotect`] then strips the protection from the data files, which is the point of recovering
-//! the protection key in the first place.
+//! let mut carrier = std::fs::read("Game.wolf")?;
+//! let key = pro::dxarc_key(&mut carrier)?;
+//! let data = std::fs::read("BasicData.wolf")?;
+//! let archive = Archive::open(&data, &key.key_buffer())?;
+//! println!("{} files", archive.entries().len());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::{
     crypt::{
@@ -116,7 +109,11 @@ pub fn dxarc_key(carrier: &mut [u8]) -> Result<ArchiveKey, ProError> {
             })
         }
         0xF1 => {
-            let key = dxarckey::cc2::calc_key(carrier.len() as u32);
+            if carrier.len() < dxarckey::v2::HEADER_SIZE {
+                return Err(ProError::CarrierTooSmall);
+            }
+            let len = u32::try_from(carrier.len()).map_err(|_| ProError::KeyRecoveryFailed)?;
+            let key = dxarckey::cc2::calc_key(len);
             Ok(ArchiveKey {
                 version: ProVersion::Cc2,
                 crypt_version: 0xC8,
@@ -242,6 +239,24 @@ fn protection_key_v1(game_dat: &mut [u8]) -> Result<Vec<u8>, ProError> {
 /// to `0x20..=0x7E`.
 const K_BYTE_RANGE: core::ops::RangeInclusive<u8> = 0x20..=0x5F;
 
+/// Parse a 128-byte lowercase hex digest back into its eight state words.
+fn parse_digest(hex: &[u8; sha512::DIGEST_LEN]) -> Option<[u64; 8]> {
+    let mut words = [0u64; 8];
+    for (word, chunk) in words.iter_mut().zip(hex.as_chunks::<16>().0) {
+        let mut value = 0u64;
+        for &byte in chunk {
+            let nibble = match byte {
+                b'0'..=b'9' => byte - b'0',
+                b'a'..=b'f' => byte - b'a' + 10,
+                _ => return None,
+            };
+            value = (value << 4) | u64::from(nibble);
+        }
+        *word = value;
+    }
+    Some(words)
+}
+
 /// Brute-force Wolf 3.5's missing `K` for one file, given a key already believed correct.
 ///
 /// The hash Wolf 3.5 stores (see the [`v3_5`](datadecrypt::v3_5) module docs) is
@@ -253,6 +268,7 @@ const K_BYTE_RANGE: core::ops::RangeInclusive<u8> = 0x20..=0x5F;
 /// once per distinct salt in a project - not once per file.
 #[must_use]
 pub fn find_k(stored_hash: &[u8; sha512::DIGEST_LEN], key: &[u8], static_salt: &[u8]) -> Option<[u8; 4]> {
+    let target = parse_digest(stored_hash)?;
     let mut msg = Vec::with_capacity(key.len() + 4 + static_salt.len());
     msg.extend_from_slice(key);
     msg.extend_from_slice(&[0; 4]);
@@ -267,7 +283,7 @@ pub fn find_k(stored_hash: &[u8; sha512::DIGEST_LEN], key: &[u8], static_salt: &
                 msg[k_at + 2] = c;
                 for d in K_BYTE_RANGE {
                     msg[k_at + 3] = d;
-                    if sha512::digest(&sha512::hash(&msg)) == *stored_hash {
+                    if sha512::hash(&msg) == target {
                         return Some([a, b, c, d]);
                     }
                 }
@@ -312,8 +328,20 @@ fn decrypt_in_place(data: &mut [u8], seed_indices: SeedIndices) -> Option<()> {
     Some(())
 }
 
-/// Stripping Wolf Pro's protection off a game's data files.
 pub mod unprotect {
+    //! Remove protection from copies of Pro data files. For v1, pass the seed from
+    //! [`v1_dat`] to [`v1_project`] for a matching project. For 3.5 use [`v35_dat`]
+    //! and [`v35_project`].
+    //!
+    //! ```no_run
+    //! use fenriir::pro::unprotect::{self, Kind};
+    //!
+    //! let mut bytes = std::fs::read("CommonEvent.dat")?;
+    //! let (plain, _) = unprotect::v1_dat(&mut bytes, Kind::CommonEvent)?;
+    //! std::fs::write("CommonEvent-plain.dat", plain)?;
+    //! # Ok::<(), Box<dyn std::error::Error>>(())
+    //! ```
+
     use super::{
         DEC_START, MsvcRand, PROT_KEY_OFFSET, ProError, SeedIndices, Vec, datadecrypt, decrypt_in_place,
         embedded_key_len,

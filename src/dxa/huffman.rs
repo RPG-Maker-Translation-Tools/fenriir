@@ -1,15 +1,19 @@
-//! DxLib's Huffman codec, layered over [`lzss`](super::lzss) in DXA v8 archives.
+//! Compress and decompress a single DXA Huffman block. Use [`decoded_size`] to
+//! check the output length before calling [`decode`]. For whole entries, use
+//! [`Archive::read`](super::Archive::read) to handle all compression layers.
 //!
-//! A canonical-ish Huffman coder with two quirks worth knowing before reading the code:
+//! This module is a step of Fenriir's own file pipeline and is not designed for
+//! standalone use, though you can still use it that way.
 //!
-//! - **The header is MSB-first, the payload is LSB-first.** The frequency table is read with a
-//!   big-endian bit reader; the compressed body is consumed one low bit at a time. That asymmetry
-//!   is real, not a porting mistake.
-//! - **Decoding is table-driven with a fallback.** A 512-entry lookup over the next 9 bits finds a
-//!   prefix node in one step, but the last stretch of output is decoded bit by bit from the root
-//!   instead, because the table path reads one byte ahead and would run off the end of the buffer.
+//! ```
+//! use fenriir::dxa::huffman;
 //!
-//! Both directions are here: [`decode`], and [`encode`], a port of DxLib's own coder.
+//! let input = b"abcabcabcabc";
+//! let block = huffman::encode(input);
+//! assert_eq!(huffman::decoded_size(&block)?, input.len());
+//! assert_eq!(huffman::decode(&block)?, input);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::error::DxaError;
 use alloc::{vec, vec::Vec};
@@ -80,7 +84,9 @@ fn read_header(press: &[u8]) -> Result<Header, DxaError> {
     let mut bits = BitReader::new(press);
 
     let width = bits.read(6)? as u8 + 1;
-    let original_size = bits.read(width)? as usize;
+    let original_size = usize::try_from(bits.read(width)?).map_err(|_| DxaError::Corrupt {
+        what: "Huffman stream's declared size exceeds platform address space",
+    })?;
 
     let width = bits.read(6)? as u8 + 1;
     let _press_size = bits.read(width)?;
@@ -146,42 +152,66 @@ fn leaves(weights: impl Iterator<Item = u64>) -> [Node; NODES] {
 /// The scan is linear and its tie-breaking falls out of the scan order rather than from any rule (a
 /// heap gives different, incompatible codes), so the encoder and the decoder have to share this.
 const fn merge(nodes: &mut [Node; NODES]) {
-    // Every merge consumes two unattached nodes and produces one, so the number of unattached
-    // nodes is always exactly `remaining` - which is why the scan below can stop counting there
-    // and never look at a node that has not been created yet.
-    let mut remaining = SYMBOLS;
+    // The unattached nodes, in index order. Every merge consumes two and appends the new one, whose
+    // index is the highest so far, so the order the scan sees them in is the same as walking every
+    // node and skipping the attached ones - without the visits to the attached.
+    // Their weights sit beside them, so the scan reads one array instead of chasing indices.
+    let mut live = [0u16; SYMBOLS];
+    let mut weights = [0u64; SYMBOLS];
+    let mut count = 0;
+    while count < SYMBOLS {
+        live[count] = count as u16;
+        weights[count] = nodes[count].weight;
+        count += 1;
+    }
     let mut next = SYMBOLS;
 
-    while remaining > 1 {
-        let (mut min1, mut min2): (i32, i32) = (-1, -1);
+    while count > 1 {
+        // `min1` is the lightest, `min2` the next; each is a position in `live`.
+        let (mut min1, mut min2) = (usize::MAX, usize::MAX);
 
-        let mut seen = 0;
         let mut at = 0;
-        while seen < remaining {
-            if nodes[at].parent == -1 {
-                seen += 1;
-                if min1 == -1 || nodes[min1 as usize].weight > nodes[at].weight {
-                    min2 = min1;
-                    min1 = at as i32;
-                } else if min2 == -1 || nodes[min2 as usize].weight > nodes[at].weight {
-                    min2 = at as i32;
-                }
+        while at < count {
+            let weight = weights[at];
+            if min1 == usize::MAX || weights[min1] > weight {
+                min2 = min1;
+                min1 = at;
+            } else if min2 == usize::MAX || weights[min2] > weight {
+                min2 = at;
             }
             at += 1;
         }
 
-        let (a, b) = (min1 as usize, min2 as usize);
+        let (a, b) = (live[min1] as usize, live[min2] as usize);
         nodes[next].parent = -1;
-        nodes[next].weight = nodes[a].weight + nodes[b].weight;
-        nodes[next].children = [min1, min2];
+        let merged = weights[min1] + weights[min2];
+        nodes[next].weight = merged;
+        nodes[next].children = [a as i32, b as i32];
 
         nodes[a].index = 0;
         nodes[b].index = 1;
         nodes[a].parent = next as i32;
         nodes[b].parent = next as i32;
 
+        // Drop the higher position first, so the lower one has not moved.
+        let (low, high) = if min1 < min2 { (min1, min2) } else { (min2, min1) };
+        let mut shift = high;
+        while shift + 1 < count {
+            live[shift] = live[shift + 1];
+            weights[shift] = weights[shift + 1];
+            shift += 1;
+        }
+        shift = low;
+        while shift + 2 < count {
+            live[shift] = live[shift + 1];
+            weights[shift] = weights[shift + 1];
+            shift += 1;
+        }
+        live[count - 2] = next as u16;
+        weights[count - 2] = merged;
+
         next += 1;
-        remaining -= 1;
+        count -= 1;
     }
 }
 
@@ -190,26 +220,17 @@ fn build_tree(weights: &[u16; SYMBOLS]) -> [Node; NODES] {
     let mut nodes = leaves(weights.iter().map(|weight| u64::from(*weight)));
     merge(&mut nodes);
 
-    // Each node's code is the branch it took at every step from the root down to it. Walking up
-    // yields those in reverse, so the bits go in from the top.
-    for i in 0..NODES - 1 {
-        let mut depth = 0u32;
-        let mut walk = i;
-        while nodes[walk].parent != -1 {
-            depth += 1;
-            walk = nodes[walk].parent as usize;
-        }
+    // Each node's code is the branch it took at every step from the root down to it: its parent's
+    // code plus its own branch at bit `depth - 1`. A parent always has a higher index than its
+    // children, so going from the root's end down finds every parent finished.
+    for i in (0..NODES - 1).rev() {
+        let parent = nodes[i].parent as usize;
+        let depth = nodes[parent].bit_num + 1;
         nodes[i].bit_num = depth;
 
-        let mut code = 0u16;
-        let mut walk = i;
-        let mut bit = depth;
-        while nodes[walk].parent != -1 {
-            bit -= 1;
-            if bit < 16 {
-                code |= u16::from(nodes[walk].index) << bit;
-            }
-            walk = nodes[walk].parent as usize;
+        let mut code = nodes[parent].code;
+        if depth <= 16 {
+            code |= u16::from(nodes[i].index) << (depth - 1);
         }
         nodes[i].code = code;
     }
@@ -281,7 +302,12 @@ pub fn decode(press: &[u8]) -> Result<Vec<u8>, DxaError> {
         });
     }
 
-    let mut out = vec![0u8; header.original_size];
+    let mut out = Vec::new();
+    out.try_reserve_exact(header.original_size)
+        .map_err(|_| DxaError::Corrupt {
+            what: "Huffman stream's declared size could not be allocated",
+        })?;
+    out.resize(header.original_size, 0);
 
     let mut at = 0usize;
     let mut bit_counter = 0u32;
@@ -361,8 +387,6 @@ pub fn decode(press: &[u8]) -> Result<Vec<u8>, DxaError> {
     Ok(out)
 }
 
-// ------------------------------------------------------------------ encode
-
 /// A bit writer, MSB-first within each byte - the order the header uses.
 struct BitWriter {
     out: Vec<u8>,
@@ -435,24 +459,26 @@ pub fn encode(src: &[u8]) -> Vec<u8> {
     merge(&mut nodes);
 
     // Each symbol's code is the branch indices from the root down, so collect them leaf-first and
-    // reverse.
-    let mut codes: Vec<Vec<u8>> = Vec::with_capacity(SYMBOLS);
-    for symbol in 0..SYMBOLS {
-        let mut bits = Vec::new();
+    // reverse into one flat buffer instead of 256 small `Vec`s.
+    let mut code_bits = Vec::with_capacity(SYMBOLS * 8);
+    let mut code_ranges = [(0usize, 0usize); SYMBOLS];
+    for (symbol, range) in code_ranges.iter_mut().enumerate() {
+        let start = code_bits.len();
         let mut at = symbol;
         while nodes[at].parent != -1 {
-            bits.push(nodes[at].index);
+            code_bits.push(nodes[at].index);
             at = nodes[at].parent as usize;
         }
-        bits.reverse();
-        codes.push(bits);
+        code_bits[start..].reverse();
+        *range = (start, code_bits.len());
     }
 
-    // ---- Body: every symbol's code, LSB-first into each byte.
+    // Body: every symbol's code, LSB-first into each byte.
     let mut body = vec![0u8; 1];
     let mut bit = 0u32;
     for &byte in src {
-        for &b in &codes[byte as usize] {
+        let (start, end) = code_ranges[byte as usize];
+        for &b in &code_bits[start..end] {
             if bit == 8 {
                 body.push(0);
                 bit = 0;
@@ -463,7 +489,7 @@ pub fn encode(src: &[u8]) -> Vec<u8> {
         }
     }
 
-    // ---- Header: the two sizes, then the 256 weights as signed deltas.
+    // Header: the two sizes, then the 256 weights as signed deltas.
     let mut head = BitWriter::new();
 
     // The original size declares one less than it writes; the packed size declares exactly what it

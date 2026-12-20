@@ -1,13 +1,12 @@
 # fenriir
 
-Reads, decrypts, edits and writes back [Wolf RPG Editor](https://www.silversecond.com/WolfRPGEditor/) games: the `DXA` archives a game ships as, and the maps, databases, `Game.dat` and save files inside them. Writing back is byte-exact, tested on roughly a hundred real games, from the oldest openable Wolf generation up to 3.5. Runs on `no_std` with `alloc`.
+Fenriir unpacks and writes back [Wolf RPG Editor](https://www.silversecond.com/WolfRPGEditor/) games. Its goals are byte-exact round-tripping, and it was tested on hundreds of games from Wolf RPG contests. The name is a wordplay between the Norse mythology wolf and the destructive ideology of rewriting everything in Rust (RIIR).
 
 Ports:
 
-- [C API](capi/README.md) ([C17 example](capi/README.md#getting-started)).
-- [WASM](wasm/README.md) ([browser and Node.js examples](wasm/README.md#getting-started)).
-
-The name is a wordplay between the Norse mythology wolf and the destructive ideology of rewriting everything in Rust (RIIR).
+- [C API](capi/README.md) ([C17 example](capi/README.md#usage)).
+- [WASM](wasm/README.md) ([browser and Node.js examples](wasm/README.md#usage)).
+- [Python](python/README.md) ([Python 3.10 example](python/README.md#usage)).
 
 ## Installation
 
@@ -17,135 +16,94 @@ Requires Rust 1.88 or newer.
 cargo add fenriir
 ```
 
-## Usage
-
-### Extract displayed text from maps
-
-Print messages, choices and other text shown to the player. Add `encoding_rs` for older Japanese games (`cargo add encoding_rs`).
-
-```rust,no_run
-use fenriir::{dxa::detect, rpg::{coder::{Decoded, FileType}, map::Map}};
-
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
-let bytes = std::fs::read("Data.wolf")?;
-
-// The key is worked out from the archive itself, against the built-in Wolf key table.
-let (archive, _) = detect::open(&bytes, &[])?;
-
-for entry in archive.entries() {
-    if !entry.path.last_chunk::<4>().is_some_and(|ext| ext.eq_ignore_ascii_case(b".mps")) {
-        continue;
-    }
-
-    let raw = archive.read(entry)?;
-    let decoded = Decoded::load(&raw, FileType::Map, None)?;
-    let map = Map::parse(&mut decoded.cursor())?;
-
-    // Each map declares its own text encoding.
-    let encoding = if map.is_utf8 { encoding_rs::UTF_8 } else { encoding_rs::SHIFT_JIS };
-    for event in &map.events {
-        for page in &event.pages {
-            for command in &page.commands {
-                for text in command.displayed_text() {
-                    if !text.is_empty() {
-                        println!("{}: {}", event.id, encoding.decode(text).0);
-                    }
-                }
-            }
-        }
-    }
-}
-# Ok(())
-# }
-```
-
-### Replace a file and repack the archive
-
-`Archive::rebuild` turns an opened archive back into a `Builder`. Keys, order and compression are preserved, so only the entries you replace change.
-
-```rust,no_run
-use fenriir::dxa::detect;
-
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
-// `rebuild` copies every file out, so the opened archive and its bytes can go before `finish`.
-let mut builder = {
-    let bytes = std::fs::read("Data.wolf")?;
-    let (archive, _) = detect::open(&bytes, &[])?;
-    archive.rebuild()?
-};
-// Refuse to produce an unchanged archive if the game uses a different path.
-if !builder.replace(b"BasicData/CommonEvent.dat", std::fs::read("CommonEvent.dat")?) {
-    return Err("CommonEvent.dat is missing from the archive".into());
-}
-
-std::fs::write("Edited.wolf", builder.finish()?)?;
-# Ok(())
-# }
-```
-
-`Builder::new(generation)` plus `insert` packs a new archive from scratch.
-
-## Editing data files
-
-`Map`, `Database`, `CommonEvents`, `GameDat` and friends are plain structs with public fields:
-
-1. `parse` reads a decoded file. Editor data the crate does not understand is kept as is.
-2. Edit the fields, then call `validate` to catch what the format cannot hold.
-3. `dump` writes the decoded binary form.
-4. `rpg::encoder::DataFile` puts the encryption and compression back on.
-
-## Strings
-
-**Text is never transcoded or guessed.** Strings are raw bytes, and `is_utf8` on the parsed value tells you the encoding: Shift-JIS for Wolf 2.x games, UTF-8 for 3.x.
-
-With `serde`, valid UTF-8 serialises as a string and anything else as a list of numbers, so both survive the trip back.
-
-`Game::extract_all` keeps UTF-8 file names. In other names, non-ASCII characters and `%` are written as `%XX`. It refuses names that Windows would silently change, and stops if two entries of one archive map to the same file.
-
-## Features
+### Features
 
 | Feature | Gives you |
 | --- | --- |
 | _(none)_ | Ciphers, archives, the data model, Wolf Pro keys and the `.wolfx` cracker. `no_std` + `alloc`. |
-| `std` _(default)_ | The `game` module: find a game on disk, detect its keys, extract it. |
-| `lz4-exact` _(default)_ | Re-encodes 3.x data files to their original bytes. Without it, `lz4_flex` is used: the game still reads the output, but the bytes differ. |
+| `std` _(default)_ | Enables `game` for filesystem access. |
+| `lz4-exact` _(default)_ | Uses Wolf's LZ4 compression settings to reproduce the original bytes. Disabling it can change the compressed output. |
 | `serde` | `Serialize`/`Deserialize` for the whole data model. |
 
-## Wolf Pro
+## Usage
 
-The [`pro`](https://docs.rs/fenriir/latest/fenriir/pro/) module recovers a game's archive key and the protection key over its `BasicData` files. The [`wolfx`](https://docs.rs/fenriir/latest/fenriir/wolfx/) module cracks `.wolfx` assets using values collected from the game's own event scripts.
+### Rename a map event
 
-A Wolf 3.5 protection key cannot be recovered, because only its hash is stored. It _is_ possible to brute-force it, but you won't have the luck of brute-forcing your neighbor's Wi-Fi password here, m8.
+Rename the first event on a map and repack the archive. Pass `&[]` to try the built-in archive keys.
 
-## Save files
+```rust,no_run
+use fenriir::{
+    dxa::detect,
+    rpg::{
+        bytes::Bytes,
+        coder::{Decoded, FileType},
+        encoder::DataFile,
+        map::Map,
+    },
+};
 
-`rpg::save::Save` reads a `Save/*.sav` and writes it back. Only the variable database (gold, actor stats, inventory and so on) has names; other records are numbered fields.
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let bytes = std::fs::read("Data.wolf")?;
+    let (archive, _) = detect::open(&bytes, &[])?;
+    let mut builder = archive.rebuild()?;
+
+    for entry in archive.entries() {
+        if !entry.path.to_ascii_lowercase().ends_with(b".mps") {
+            continue;
+        }
+        let raw = archive.read(entry)?;
+        let decoded = Decoded::load(&raw, FileType::Map, None)?;
+        let mut map = Map::parse(&mut decoded.cursor())?;
+        let Some(event) = map.events.first_mut() else { continue };
+        event.name = Bytes::borrowed(b"Opening");
+        map.validate()?;
+
+        // Put the original encryption and compression back.
+        let mut file = DataFile::from_decoded(&decoded);
+        file.set_payload(map.dump());
+        builder.replace(&entry.path, file.finish()?);
+        break;
+    }
+
+    std::fs::write("Edited.wolf", builder.finish()?)?;
+    Ok(())
+}
+```
+
+### Examples and tests
+
+- [Examples guide](./examples/README.md)
+- [Test guide](./tests/README.md)
+
+### Strings
+
+Text fields use `rpg::bytes::Bytes`. Check `is_utf8` on the model before decoding text. Older Japanese games commonly use Shift-JIS. Encode replacements in the same character set.
+
+With `serde`, valid UTF-8 serialises as a string and anything else as a list of numbers, so both survive the trip back.
+
+`Game::extract_all` keeps UTF-8 file names and tries the archive code page for other names. If decoding fails, it escapes non-ASCII bytes and `%` as `%XX`. It refuses names that Windows would silently change, and stops if two entries of one archive map to the same file.
+
+### Wolf Pro
+
+Use `pro::dxarc_key` on the game's carrier file to open a Pro archive. The editor password is separate. `pro::protection_key` can recover it from `Game.dat` for v1 and v2. Version 3.5 stores only a hash, so `pro::find_k_in_file` can check a candidate password.
+
+For individual `.wolfx` assets, collect values from the game's event scripts with `game::wolfx_dictionary` and pass the dictionary to `wolfx::crack`.
+
+### Save files
+
+`rpg::save::Save` reads a `Save/*.sav` and writes it back. Use the matching `CDataBase.project` to look up variable names for values such as gold and inventory. Other records use numbered fields.
 
 | Saves from | File versions | Status |
 | --- | --- | --- |
 | Wolf 2.x | up to `0x8E` | Read and write, byte-exact. |
 | Wolf 3.3x | `0x92` | Read and write. The compressed bytes may differ from the game's. |
-| Wolf 3.7 | - | Not supported. |
+| Wolf 3.5 editor and 3.7 | - | Not supported. |
 | Anything else | `0x8F`-`0x91`, above `0x92` | Refused. |
 
-## Limitations
+### Limitations
 
 - Repacking a pre-3.x archive can differ from the original by a few bytes of unused padding.
 - Of the encrypted archive formats, only a repacked Pro Ver1.2 archive has been run in the game.
-
-## Examples
-
-| Example | What it shows |
-| --- | --- |
-| [`examples/inspect.rs`](examples/inspect.rs) | A tour of the `game` module: open, decode, parse. |
-| [`examples/dump_text.rs`](examples/dump_text.rs) | Extract all displayed text from a game. |
-| [`examples/save.rs`](examples/save.rs) | Read a save and print its variables by name. |
-| [`capi/examples/roundtrip.c`](capi/examples/roundtrip.c) | Decode, convert to JSON, encode and repack from C. |
-| [`capi/examples/to_json.c`](capi/examples/to_json.c) | Export JSON from C. |
-| [`wasm/examples/roundtrip.cjs`](wasm/examples/roundtrip.cjs) | Decode, edit, encode and repack in Node.js. |
-| [`wasm/examples/index.html`](wasm/examples/index.html) | Rename a map event in the browser and download the archive. |
-
-Run a Rust example with `cargo run --release --example <name> -- <game dir>`. See [`examples/README.md`](examples/README.md) and [`capi/examples/README.md`](capi/examples/README.md) for details.
 
 ## Acknowledgements
 

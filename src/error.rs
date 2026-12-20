@@ -1,9 +1,13 @@
-//! Fatal errors.
+//! Handle failures from archives ([`DxaError`]), data and saves ([`WolfError`]),
+//! Pro keys ([`ProError`]) and assets ([`WolfxError`]). Match a variant when
+//! the caller can act on it and propagate other errors with `?`.
 //!
-//! Wolf's formats are strict - its own editor rejects malformed files rather than recovering -
-//! so there is no diagnostic-and-continue path here: anything that does not parse is an `Err`.
-//! Every variant carries a `&'static str` and offsets only, never a formatted message, so the
-//! whole type is `Copy` and needs no allocator.
+//! ```
+//! use fenriir::{error::WolfError, rpg::coder::Cursor};
+//!
+//! let mut cursor = Cursor::new(&[1, 2], true);
+//! assert!(matches!(cursor.u32(), Err(WolfError::Truncated { .. })));
+//! ```
 
 use core::fmt;
 

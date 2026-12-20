@@ -1,30 +1,19 @@
-#![allow(
-    clippy::missing_const_for_fn,
-    reason = "wasm-bindgen exports cannot be const functions."
-)]
-//! `.wolfx` files: cracking their keys out of a game's own event scripts, and the primitives that
-//! needs.
+//! `.wolfx` files: cracking their keys out of a game's own event scripts.
+//!
+//! ```js
+//! const cracked = dictionary.crack(bytes);
+//! const payload = cracked.payload;
+//! cracked.free();
+//! ```
 
-#![allow(
-    clippy::missing_errors_doc,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::must_use_candidate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::use_self,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 use crate::{
     data::Decoded,
-    error::{Failure, Result},
+    error::Result,
     js::{number, object},
 };
 use fenriir::{
-    rpg::{bytes::Bytes, coder::FileType as CoderFileType, common_events::CommonEvents, map::Map},
-    wolfx::{self, Cracked as WolfxCracked, DECRYPT_BLOB_SIZE, Dictionary as WolfxDictionary, STATIC_BLOB_SIZE},
+    rpg::bytes::Bytes,
+    wolfx::{self, Cracked as WolfxCracked, Dictionary as WolfxDictionary},
 };
 use serde::Serialize;
 use serde_wasm_bindgen::Serializer;
@@ -41,26 +30,13 @@ pub struct Dictionary {
 }
 
 impl Dictionary {
+    pub(crate) const fn from_core(inner: WolfxDictionary) -> Self {
+        Self { inner, hint: None }
+    }
+
     /// Record every value a map's pages or the common events assign, and every `.wolfx` key they set.
-    pub(crate) fn harvest(&mut self, decoded: &Decoded) -> Result<()> {
-        let mut cursor = decoded.cursor();
-        match decoded.file_type() {
-            CoderFileType::Map => {
-                let map = Map::parse(&mut cursor)?;
-                self.inner.harvest(
-                    map.events
-                        .iter()
-                        .flat_map(|event| &event.pages)
-                        .flat_map(|page| &page.commands),
-                );
-            }
-            CoderFileType::CommonEvent => {
-                let events = CommonEvents::parse(&mut cursor)?;
-                self.inner
-                    .harvest(events.events.iter().flat_map(|event| &event.commands));
-            }
-            _ => {}
-        }
+    pub(crate) fn harvest(&mut self, decoded: &fenriir::rpg::coder::Decoded<'_>) -> Result<()> {
+        self.inner.harvest_decoded(decoded)?;
         Ok(())
     }
 }
@@ -78,7 +54,7 @@ struct DictionaryObject<'a> {
 impl Dictionary {
     /// An empty dictionary that still tries the empty key, as UberWolf's default entry does.
     #[wasm_bindgen(constructor)]
-    pub fn new() -> Dictionary {
+    pub fn new() -> Self {
         Self {
             inner: WolfxDictionary::new(),
             hint: None,
@@ -112,7 +88,7 @@ impl Dictionary {
     /// script of a game to build the dictionary cracking needs.
     #[wasm_bindgen(js_name = addFile)]
     pub fn add_file(&mut self, decoded: &Decoded) -> Result<()> {
-        self.harvest(decoded)
+        self.harvest(decoded.inner())
     }
 
     /// How much the dictionary holds: `{ keys, stringVariables, stringValues, intVariables,
@@ -170,7 +146,13 @@ impl Dictionary {
     /// Throws code `WolfxNoKey` when nothing in the dictionary works.
     pub fn crack(&mut self, enc: &[u8]) -> Result<Cracked> {
         let cracked = wolfx::crack(enc, &self.inner, self.hint.as_ref())?;
-        self.hint = Some(cracked.clone());
+        self.hint = Some(WolfxCracked {
+            data: Vec::new(),
+            key: cracked.key.clone(),
+            magic_str: cracked.magic_str.clone(),
+            magic_int: cracked.magic_int,
+            data_offset: cracked.data_offset,
+        });
         Ok(Cracked { inner: cracked })
     }
 }
@@ -180,8 +162,6 @@ impl Default for Dictionary {
         Self::new()
     }
 }
-
-// -------------------------------------------------------------------------------- cracking
 
 /// A decrypted `.wolfx` file and the parameters that opened it. Call `free()` when done.
 #[wasm_bindgen]
@@ -228,45 +208,4 @@ pub fn wolfx_decrypt(enc: &[u8], key: &[u8], magic_str: &[u8], magic_int: u32) -
     Ok(Cracked {
         inner: wolfx::decrypt(enc, key, magic_str, magic_int)?,
     })
-}
-
-// ------------------------------------------------------------------------------- primitives
-
-fn static_blob_arg(blob: &[u8]) -> Result<&[u8; STATIC_BLOB_SIZE]> {
-    blob.try_into()
-        .map_err(|_| Failure::invalid(&format!("a static blob is {STATIC_BLOB_SIZE} bytes")))
-}
-
-/// The 32-bit FNV-1 hash `.wolfx` files use.
-#[wasm_bindgen(js_name = wolfxFnv1)]
-pub fn wolfx_fnv1(data: &[u8]) -> u32 {
-    wolfx::fnv1(data)
-}
-
-/// Derive the 64-byte static blob from a key.
-#[wasm_bindgen(js_name = wolfxStaticBlob)]
-pub fn wolfx_static_blob(key: &[u8]) -> Vec<u8> {
-    wolfx::static_blob(key).to_vec()
-}
-
-/// Derive the 256-byte decrypt blob from a seed and a static blob.
-#[wasm_bindgen(js_name = wolfxDecryptBlob)]
-pub fn wolfx_decrypt_blob(seed: u32, static_blob: &[u8]) -> Result<Vec<u8>> {
-    let blob: [u8; DECRYPT_BLOB_SIZE] = wolfx::decrypt_blob(seed, static_blob_arg(static_blob)?);
-    Ok(blob.to_vec())
-}
-
-/// Where a `.wolfx` file's data starts, as a function of its static blob.
-#[wasm_bindgen(js_name = wolfxDataOffset)]
-pub fn wolfx_data_offset(static_blob: &[u8]) -> Result<usize> {
-    Ok(wolfx::data_offset(static_blob_arg(static_blob)?))
-}
-
-/// Whether a payload matches its five-byte checksum.
-#[wasm_bindgen(js_name = wolfxValidateChecksum)]
-pub fn wolfx_validate_checksum(payload: &[u8], checksum: &[u8]) -> Result<bool> {
-    let checksum: &[u8; 5] = checksum
-        .try_into()
-        .map_err(|_| Failure::invalid("a checksum is 5 bytes"))?;
-    Ok(wolfx::validate_checksum(payload, checksum))
 }

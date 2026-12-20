@@ -1,22 +1,17 @@
-//! Getting a Wolf data file from what is stored on disk to something parseable.
+//! Decrypt and decompress a project file with [`Decoded::load`].
 //!
-//! A `.mps` map or a `.dat` database extracted from an archive is usually still encrypted, and in
-//! Wolf 3.5 also LZ4-compressed. [`Decoded::load`] undoes both, picking the scheme from markers
-//! in the file's own first bytes:
+//! Choose the [`FileType`] by filename. Only a `.project` file needs the [`Decoded::proj_key`]
+//! from its paired database. Use [`Decoded::bytes`] for the payload or [`Decoded::cursor`] for
+//! parsing.
 //!
-//! | Marker | Scheme |
-//! |---|---|
-//! | `data[1] == 0x50`, `data[5] == 0x54`, `data[7] == 0x4B` | Wolf 3.1 - a 2.x pass, then a key block to skip |
-//! | `data[1] == 0x50`, `data[5] < 0x57` | Wolf 3.3 - MT19937 plus AES |
-//! | `data[1] == 0x50`, otherwise | Wolf 3.5 - xorshift32 plus SHA-512-keyed AES |
-//! | either of the two above, but the payload reads as 2.x | Wolf 2.x - the header only looks like Pro |
-//! | a non-zero first byte | Wolf 2.x - three `rand()` XOR passes |
-//! | a map with no magic that decrypts to a small version | Wolf 2.x map - the same, behind a 20-byte header |
+//! ```no_run
+//! use fenriir::rpg::coder::{Decoded, FileType};
 //!
-//! [`Cursor`] then reads fields out of the result. UberWolf keeps the decode state - whether text
-//! is UTF-8, the key a `.project` file needs, whether the file was encrypted - in process-wide
-//! statics; here it belongs to the [`Decoded`], which is what makes reading two games at once
-//! possible.
+//! let bytes = std::fs::read("Game.dat")?;
+//! let file = Decoded::load(&bytes, FileType::GameDat, None)?;
+//! println!("{} bytes, UTF-8: {}", file.bytes().len(), file.is_utf8());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use crate::{
     crypt::{
@@ -33,8 +28,10 @@ const MAP_CRYPT_HEADER_SIZE: usize = 20;
 
 /// The most a decompressed data file or save may claim to be. The biggest map, database or save in a
 /// hundred contest games is a few MiB, and the LZ4 header's own size check only bounds the claim
-/// to 255 times the file, so a few MiB of input could otherwise commit gigabytes of zeros.
-const MAX_DECODED_SIZE: usize = 256 << 20;
+/// to 255 times the file, so a few MiB of input could otherwise commit gigabytes of zeros. Parsing
+/// multiplies it again - a file of minimal commands takes about 28 times its size as records - so
+/// the cap is what keeps one hostile megabyte from asking for gigabytes.
+pub(crate) const MAX_DECODED_SIZE: usize = 64 << 20;
 
 /// `len` zero bytes, or `None` when `len` is past [`MAX_DECODED_SIZE`] or there is no memory for
 /// it - which a size read off a file must not turn into an abort.
@@ -117,6 +114,13 @@ pub enum FileType {
 }
 
 impl FileType {
+    /// Whether a file of this kind parses by itself. A database needs its `.project` as well, and a
+    /// tileset has no parser.
+    #[must_use]
+    pub const fn parses_alone(self) -> bool {
+        matches!(self, Self::GameDat | Self::CommonEvent | Self::Map)
+    }
+
     /// Which three header bytes this kind's Wolf 2.x seeds come from.
     #[must_use]
     pub const fn seed_indices(self) -> SeedIndices {
@@ -162,6 +166,16 @@ pub struct Magic {
 }
 
 impl Magic {
+    /// The magic as a file writes it: Shift-JIS, or with the UTF-8 marker byte set.
+    #[must_use]
+    pub fn encoded(&self, is_utf8: bool) -> alloc::vec::Vec<u8> {
+        let mut bytes = self.bytes.to_vec();
+        if is_utf8 {
+            bytes[self.utf8_index] = 0x55;
+        }
+        bytes
+    }
+
     /// Whether `data` starts with this magic in either form, and which form it was.
     ///
     /// Returns `None` when it matches neither.
@@ -263,14 +277,14 @@ impl Encoding {
     }
 }
 
-/// A data file with its encryption and compression undone.
-///
 /// The `srand` seed a [`Decoded::proj_key`] stands for: its 16 bits sign-extended, which restores
 /// every bit of the seed the stream reads (those above 24 never reach a byte of output).
 pub(crate) const fn project_seed(key: u16) -> u32 {
     key as i16 as u32
 }
 
+/// A data file with its encryption and compression undone.
+///
 /// Owns the decoded bytes, so parsed values can borrow from it rather than copying.
 pub struct Decoded<'a> {
     data: Cow<'a, [u8]>,
@@ -352,7 +366,7 @@ impl<'a> Decoded<'a> {
         // once in 256 maps - which is why this is decided by what the payload decrypts to rather
         // than by the header.
         if file_type == FileType::Map && is_legacy_map(data) {
-            out.decrypt_v2_0(data[0])?;
+            out.decrypt_v2_0()?;
             return Ok(out);
         }
 
@@ -381,22 +395,25 @@ impl<'a> Decoded<'a> {
             if out.byte_at(20).is_some_and(|b| b >= 0x65) {
                 out.unpack(25)?;
             }
+            if !out.is_utf8 && crate::rpg::map::MAGIC.check(out.bytes()) == Some(true) {
+                out.is_utf8 = true;
+            }
             return Ok(out);
         }
 
-        // A non-zero first byte is Wolf 2.x's "this file is encrypted" indicator. A database
-        // whose bytes already carry their own magic are already plain - that magic's own first
-        // byte is non-zero, so it would otherwise look encrypted - but one from before this
-        // format grew a magic at all (the oldest generation still openable at all) still needs
-        // this exactly like every other type.
+        // A non-zero first byte is Wolf 2.x's "this file is encrypted" indicator. A file whose
+        // bytes already carry its own magic is already plain - that magic's own first byte is
+        // non-zero, so it would otherwise look encrypted - while one from before the format grew a
+        // magic still needs the 2.x decryption path.
         let indicator = out.byte_at(out.start).unwrap_or(0);
-        let database_already_has_magic = file_type == FileType::DataBase
-            && out
-                .data
-                .get(out.start..)
-                .is_some_and(|rest| crate::rpg::database::MAGIC.check(rest).is_some());
-        if indicator != 0 && !database_already_has_magic {
-            out.decrypt_v2_0(indicator)?;
+        let already_has_magic = out.data.get(out.start..).is_some_and(|rest| match file_type {
+            FileType::DataBase => crate::rpg::database::MAGIC.check(rest).is_some(),
+            FileType::CommonEvent => crate::rpg::common_events::MAGIC.check(rest).is_some(),
+            FileType::GameDat => crate::rpg::game_dat::MAGIC.check(rest).is_some(),
+            _ => false,
+        });
+        if indicator != 0 && !already_has_magic {
+            out.decrypt_v2_0()?;
         } else if indicator == 0 {
             out.start += 1;
         }
@@ -414,6 +431,21 @@ impl<'a> Decoded<'a> {
 
             if file_type == FileType::CommonEvent && out.byte_at(version_at).is_some_and(|v| v == 0x93 || v == 0xCC) {
                 out.unpack(version_at + 1)?;
+            }
+        }
+
+        if !out.is_utf8 && !out.was_encrypted {
+            let magic = match file_type {
+                FileType::Map => Some(&crate::rpg::map::MAGIC),
+                FileType::CommonEvent => Some(&crate::rpg::common_events::MAGIC),
+                FileType::DataBase => Some(&crate::rpg::database::MAGIC),
+                FileType::GameDat => Some(&crate::rpg::game_dat::MAGIC),
+                FileType::Project | FileType::TileSetData => None,
+            };
+            if let Some(magic) = magic
+                && magic.check(out.bytes()) == Some(true)
+            {
+                out.is_utf8 = true;
             }
         }
 
@@ -463,8 +495,7 @@ impl<'a> Decoded<'a> {
 
     /// Whether the file's text is UTF-8 rather than Shift-JIS.
     ///
-    /// Set by the decryption path for Wolf 3.x, and otherwise by the magic check - so it is only
-    /// meaningful after [`Cursor::verify_magic`] has run.
+    /// Set by the decryption path for Wolf 3.x and from the file's magic for unencrypted files.
     #[must_use]
     pub const fn is_utf8(&self) -> bool {
         self.is_utf8
@@ -569,7 +600,7 @@ impl<'a> Decoded<'a> {
     }
 
     /// Wolf 2.x: a crypt header, then three `rand()`-keyed XOR passes over the rest.
-    fn decrypt_v2_0(&mut self, indicator: u8) -> Result<(), WolfError> {
+    fn decrypt_v2_0(&mut self) -> Result<(), WolfError> {
         let header_size = self.file_type.crypt_header_size();
         let header = self
             .data
@@ -579,7 +610,6 @@ impl<'a> Decoded<'a> {
         let indices = self.file_type.seed_indices();
         let seeds = [header[indices[0]], header[indices[1]], header[indices[2]]];
         let kept = header.to_vec();
-        debug_assert_eq!(header[0], indicator, "the indicator is the crypt header's first byte");
 
         let mut buf = self.data[self.start + header_size..].to_vec();
         datadecrypt::v2_0::decrypt(&mut buf, seeds);
@@ -596,9 +626,8 @@ impl<'a> Decoded<'a> {
 
     /// Wolf 3.1: the 2.x scheme, then a key block whose first byte keys the paired `.project`.
     fn decrypt_v3_1(&mut self) -> Result<(), WolfError> {
-        let indicator = self.byte_at(0).unwrap_or(0);
-        if indicator != 0 {
-            self.decrypt_v2_0(indicator)?;
+        if self.byte_at(0).unwrap_or(0) != 0 {
+            self.decrypt_v2_0()?;
         }
 
         self.was_encrypted = true;
@@ -613,13 +642,27 @@ impl<'a> Decoded<'a> {
             .ok_or(WolfError::Truncated {
                 what: "project key size",
             })?;
+        if size == 0 {
+            return Err(WolfError::Malformed {
+                what: "empty project key block",
+                offset: at as u32,
+            });
+        }
+        let key_end = (at + 4).checked_add(size).ok_or(WolfError::Truncated {
+            what: "project key block",
+        })?;
+        if key_end > self.data.len() {
+            return Err(WolfError::Truncated {
+                what: "project key block",
+            });
+        }
 
         if self.file_type != FileType::GameDat {
             // Wolf 3.1 holds the key in a signed `char`, so `srand` sees it sign-extended.
             self.proj_key = self.byte_at(at + 4).map(|key| i16::from(key as i8) as u16);
         }
 
-        self.start = size.saturating_add(at + 4);
+        self.start = key_end;
         Ok(())
     }
 
@@ -954,6 +997,15 @@ impl Sink {
         }
     }
 
+    /// Try to reserve room for `additional` more bytes without aborting on allocation failure.
+    ///
+    /// # Errors
+    ///
+    /// [`alloc::collections::TryReserveError`] when the allocator cannot grow the buffer.
+    pub fn try_reserve(&mut self, additional: usize) -> Result<(), alloc::collections::TryReserveError> {
+        self.data.try_reserve(additional)
+    }
+
     /// Whether this file's text is UTF-8 rather than Shift-JIS.
     #[must_use]
     pub const fn is_utf8(&self) -> bool {
@@ -1053,17 +1105,5 @@ impl Sink {
         if self.is_utf8 {
             self.data[start + magic.utf8_index] = 0x55;
         }
-    }
-
-    /// Overwrite the `u32` at `at` with `value`.
-    ///
-    /// For the few fields that record how long the file turned out to be, which cannot be known
-    /// until the rest of it has been written.
-    ///
-    /// # Panics
-    ///
-    /// If `at + 4` is past what has been written.
-    pub fn patch_u32(&mut self, at: usize, value: u32) {
-        self.data[at..at + 4].copy_from_slice(&value.to_le_bytes());
     }
 }

@@ -12,9 +12,10 @@ permissions:
   contents: read
 
 env:
-  # Pinned so that a nightly regression cannot break the sanitizer and Miri jobs; bump it deliberately.
-  NIGHTLY: nightly-2026-12-05
   CARGO_TERM_COLOR: always
+  CC: clang
+  CXX: clang++
+  CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
@@ -29,6 +30,12 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025]
     steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -53,25 +60,175 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cbindgen,cargo-c
+      # Catches an example that no step below builds.
+      - name: Verify C example coverage
+        run: |
+          for file in capi/examples/*.c; do
+            case "$(basename "$file" .c)" in
+              basic|dump_text|edit_title|fixture_check|inspect|pro|repack|save|to_json|unpack|wolfx) ;;
+              *) echo "Uncovered C example: $file"; exit 1 ;;
+            esac
+          done
       - name: C test against the std static library
         run: |
           cargo build --release --locked -p fenriir-capi
           mkdir -p target/capi/fenriir
           cbindgen --config capi/cbindgen.toml --crate fenriir-capi --output target/capi/fenriir/fenriir.h
-          cc -std=c11 -Wall -Wextra -Werror -Itarget/capi capi/tests/c_api.c target/release/libfenriir.a -lpthread -ldl -lm -o target/capi/c_api
+          clang -std=c11 -Wall -Wextra -Werror -Itarget/capi capi/tests/c_api.c target/release/libfenriir.a -lpthread -ldl -lm -o target/capi/c_api
           target/capi/c_api
+      # Catches an example that no step below builds.
+      - name: Compile every C example
+        run: |
+          mkdir -p target/capi
+          for src in capi/examples/*.c; do
+            clang -std=c17 -Wall -Wextra -Werror -D_DEFAULT_SOURCE -Itarget/capi -Icapi/examples -c "$src" -o "target/capi/$(basename "$src" .c).o"
+          done
       - name: C test against the library without std
         run: |
           cargo build --release --locked -p fenriir-capi --no-default-features --features lz4-exact --target-dir target/nostd
-          cc -std=c11 -Wall -Wextra -Werror -Itarget/capi capi/tests/c_api.c target/nostd/release/libfenriir.a -lpthread -ldl -lm -o target/capi/c_api_nostd
+          clang -std=c11 -Wall -Wextra -Werror -DFENRIIR_NO_STD -Itarget/capi capi/tests/c_api.c target/nostd/release/libfenriir.a -o target/capi/c_api_nostd
           target/capi/c_api_nostd
+      # The example job links against these instead of building them again.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-capi-std
+          path: target/release/libfenriir.a
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: build-capi-nostd
+          path: target/nostd/release/libfenriir.a
+          if-no-files-found: error
       - name: C test against the installed library
         run: |
           PREFIX="$RUNNER_TEMP/capi-install"
           cargo cinstall --locked -p fenriir-capi --prefix="$PREFIX" --libdir="$PREFIX/lib"
           export PKG_CONFIG_PATH="$PREFIX/lib/pkgconfig"
-          cc -std=c11 -Wall -Wextra -Werror $(pkg-config --cflags fenriir) capi/tests/c_api.c $(pkg-config --libs fenriir) -o "$RUNNER_TEMP/capi_installed"
+          clang -std=c11 -Wall -Wextra -Werror $(pkg-config --cflags fenriir) capi/tests/c_api.c $(pkg-config --libs fenriir) -o "$RUNNER_TEMP/capi_installed"
           LD_LIBRARY_PATH="$PREFIX/lib" "$RUNNER_TEMP/capi_installed"
+
+  python-musl:
+    name: Python wheel (musl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: PyO3/maturin-action@v1
+        with:
+          maturin-version: '1.16.0'
+          target: x86_64-unknown-linux-musl
+          manylinux: musllinux_1_2
+          args: --locked --manifest-path python/Cargo.toml --profile python-dist --out wheels --auditwheel repair
+      - name: Verify musl wheel on Alpine
+        run: |
+          python -m pip install abi3audit
+          abi3audit --strict --report wheels/*.whl
+          python python/tests/check_wheel.py wheels/*.whl
+          docker run --rm -v "$PWD:/io:ro" -w /io python:3.13-alpine \
+            sh -ec 'python -m pip install --no-index wheels/*-musllinux_1_2_x86_64.whl && python -I -m unittest discover -s python/tests -v'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-python-x86_64-unknown-linux-musl
+          path: wheels/*.whl
+          if-no-files-found: error
+
+  python-wheels:
+    name: Python wheel (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+    steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.10'
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - name: Type-check the Python examples
+        shell: bash
+        run: |
+          python -m pip install mypy
+          python -m compileall -q python/examples
+          MYPYPATH=python/bindings python -m mypy python/examples --cache-dir target/mypy
+      - uses: PyO3/maturin-action@v1
+        with:
+          command: build
+          maturin-version: '1.16.0'
+          manylinux: '2_28'
+          target: x86_64
+          before-script-linux: yum install -y clang
+          args: --manifest-path python/Cargo.toml --locked --profile python-dist --interpreter ${{ runner.os == 'Windows' && 'python' || 'python3.10' }} --out wheels --auditwheel repair
+      - name: Check stable ABI
+        shell: bash
+        run: |
+          python -m pip install abi3audit tomli
+          abi3audit --strict --report wheels/*.whl
+          python python/tests/check_wheel.py wheels/*.whl
+      - name: Build and verify source distribution
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          python -m pip install 'maturin>=1.16,<2'
+          maturin sdist -m python/Cargo.toml --out wheels
+          python -m pip wheel --no-deps wheels/*.tar.gz --wheel-dir target/sdist-wheel
+          python -m pip install --no-index --force-reinstall target/sdist-wheel/*.whl
+          python -I -m unittest discover -s python/tests -v
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist-python-${{ runner.os }}
+          path: |
+            wheels/*.whl
+            wheels/*.tar.gz
+          if-no-files-found: error
+
+  python-test:
+    name: Python ${{ matrix.python }} (${{ matrix.os }})
+    needs: python-wheels
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025]
+        python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.15']
+    steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist-python-${{ runner.os }}
+          path: wheels
+      - shell: bash
+        run: |
+          python -m pip install --no-index wheels/*.whl
+          python -I -m unittest discover -s python/tests -v
 
   wasm:
     runs-on: ubuntu-24.04
@@ -95,66 +252,23 @@ jobs:
       - name: node Wasm tests
         shell: bash
         run: |
+          set -o pipefail
           wasm-pack test --node wasm --locked --all-features 2>&1 | tee node.log
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' node.log
       - name: chrome Wasm tests
         shell: bash
         run: |
+          set -o pipefail
           wasm-pack test --headless --chrome wasm --locked --all-features 2>&1 | tee chrome.log
           grep -Eq 'test result: ok\. [1-9][0-9]* passed' chrome.log
       - run: wasm-pack build --release --target nodejs --out-dir pkg-node wasm --locked
-      - run: node --test wasm/tests/node.mjs
-      - uses: taiki-e/install-action@v2
+      - run: node wasm/tests/node.mjs
+      # The example job runs against this build instead of making another.
+      - uses: actions/upload-artifact@v7
         with:
-          tool: cbindgen
-      - name: Run Node and C examples with a synthetic archive
-        shell: bash
-        run: |
-          node - "$RUNNER_TEMP/example.wolf" <<'JS'
-          const fs = require('node:fs');
-          const { Builder, Generation, keyFor } = require('./wasm/pkg-node/fenriir_wasm.js');
-          const builder = new Builder(Generation.V8);
-          builder.setKey(keyFor(0x14b).key);
-          builder.setCryptVersion(0x14b);
-          // Wolf encryption needs a body large enough after compression.
-          let state = 0x12345678;
-          const payload = Uint8Array.from({ length: 2048 }, () => {
-            state ^= state << 13;
-            state ^= state >>> 17;
-            state ^= state << 5;
-            return state & 0xff;
-          });
-          builder.insert(Buffer.from('example.bin'), payload);
-          builder.insert(Buffer.from('MapData/Map001.mps'), fs.readFileSync('fuzz/seeds/map.mps'));
-          fs.writeFileSync(process.argv[2], builder.finish());
-          JS
-          node wasm/examples/roundtrip.cjs "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/node.wolf"
-          cmp "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/node.wolf"
-          cbindgen --config capi/cbindgen.toml --output "$RUNNER_TEMP/fenriir/fenriir.h" capi
-          for variant in std nostd; do
-            flags=()
-            defines=()
-            if [[ "$variant" == nostd ]]; then
-              flags=(--no-default-features --features lz4-exact)
-              defines=(-DFENRIIR_NO_STD)
-            fi
-            dir="target/c-example-$variant"
-            cargo build --release --locked -p fenriir-capi --target-dir "$dir" "${flags[@]}"
-            library="$dir/release/libfenriir.a"
-            clang -std=c17 "${defines[@]}" -I "$RUNNER_TEMP" capi/examples/to_json.c capi/examples/yyjson/yyjson.c "$library" -lpthread -ldl -lm -o "$dir/to_json"
-            # The round-trip example uses std-only filename classification.
-            if [[ "$variant" == std ]]; then
-              clang -std=c17 "${defines[@]}" -I "$RUNNER_TEMP" capi/examples/roundtrip.c capi/examples/yyjson/yyjson.c "$library" -lpthread -ldl -lm -o "$dir/roundtrip"
-              "$dir/roundtrip" "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/c-$variant.wolf"
-              cmp "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/c-$variant.wolf"
-              node wasm/examples/roundtrip.cjs "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/node-edit.wolf" "" Opening
-              "$dir/roundtrip" "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/c-edit.wolf" "" Opening
-              cmp "$RUNNER_TEMP/node-edit.wolf" "$RUNNER_TEMP/c-edit.wolf"
-              ! cmp -s "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/c-edit.wolf"
-            fi
-            "$dir/to_json" "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/$variant.json"
-            jq -e '.entryCount == 2' "$RUNNER_TEMP/$variant.json"
-          done
+          name: build-wasm-node
+          path: wasm/pkg-node
+          if-no-files-found: error
       - run: wasm-pack build --release --target web wasm --locked
       - name: Load browser example
         run: |
@@ -166,18 +280,145 @@ jobs:
           grep -F '<output>Ready</output>' example.html
       - name: Package the Wasm build
         run: |
-          cp LICENSE.md wasm/pkg/
+          cp LICENSE.md LICENSE-UberWolf LICENSE-WolfSave wasm/pkg/
           rm -f wasm/pkg/.gitignore
-          tar -czf fenriir-wasm.tar.gz -C wasm/pkg .
+          tar -czf fenriir-web-wasm32-unknown-unknown.tar.gz -C wasm/pkg .
       - uses: actions/upload-artifact@v7
         with:
-          name: dist-wasm
-          path: fenriir-wasm.tar.gz
+          name: dist-web-wasm32-unknown-unknown
+          path: fenriir-web-wasm32-unknown-unknown.tar.gz
           if-no-files-found: error
+
+  cross-language-examples:
+    name: Rust, C and Node examples
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    needs: [c-api, wasm]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - uses: actions/download-artifact@v8
+        with:
+          name: build-wasm-node
+          path: wasm/pkg-node
+      - uses: actions/download-artifact@v8
+        with:
+          name: build-capi-std
+          path: target/c-example-std/release
+      - uses: actions/download-artifact@v8
+        with:
+          name: build-capi-nostd
+          path: target/c-example-nostd/release
+      - name: Compile every Node.js example
+        shell: bash
+        run: for file in wasm/examples/*.mjs; do node --check "$file"; done
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cbindgen
+      - run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Run Node and C examples with a synthetic archive
+        shell: bash
+        run: |
+          node tools/make_example.cjs "$RUNNER_TEMP/example.wolf"
+          node wasm/examples/basic.mjs "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/node-basic.wolf"
+          ! cmp -s "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/node-basic.wolf"
+          mkdir -p "$RUNNER_TEMP/check"
+          cp "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/check/Data.wolf"
+          node wasm/examples/fixture_check.mjs "$RUNNER_TEMP/check"
+          node wasm/examples/to_json.mjs "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/node.json"
+          jq -e '.entryCount == 3' "$RUNNER_TEMP/node.json"
+          cbindgen --config capi/cbindgen.toml --crate fenriir-capi --output "$RUNNER_TEMP/fenriir/fenriir.h"
+          for variant in std nostd; do
+            defines=()
+            if [[ "$variant" == nostd ]]; then
+              defines=(-DFENRIIR_NO_STD)
+            fi
+            dir="target/c-example-$variant"
+            library="$dir/release/libfenriir.a"
+            clang -std=c17 "${defines[@]}" -I "$RUNNER_TEMP" capi/examples/to_json.c capi/examples/yyjson/yyjson.c "$library" -lpthread -ldl -lm -o "$dir/to_json"
+            # The game folder API is std-only.
+            if [[ "$variant" == std ]]; then
+              clang -std=c17 "${defines[@]}" -I "$RUNNER_TEMP" capi/examples/fixture_check.c "$library" -lpthread -ldl -lm -o "$dir/fixture_check"
+              clang -std=c17 "${defines[@]}" -I "$RUNNER_TEMP" capi/examples/basic.c capi/examples/yyjson/yyjson.c "$library" -lpthread -ldl -lm -o "$dir/basic"
+              "$dir/basic" "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/c-basic.wolf"
+              cmp "$RUNNER_TEMP/node-basic.wolf" "$RUNNER_TEMP/c-basic.wolf"
+              "$dir/fixture_check" "$RUNNER_TEMP/check"
+            fi
+            "$dir/to_json" "$RUNNER_TEMP/example.wolf" "$RUNNER_TEMP/$variant.json"
+            jq -e '.entryCount == 3' "$RUNNER_TEMP/$variant.json"
+          done
+      - name: Run Rust, Node and C examples with the generated game
+        shell: bash
+        run: |
+          game="$RUNNER_TEMP/game"
+          mkdir -p "$game" "$RUNNER_TEMP/pack-c" "$RUNNER_TEMP/pack-node"
+          cp "$RUNNER_TEMP/example.wolf" "$game/Data.wolf"
+          touch "$game/Game.exe"
+          out=target/c-example-std
+          for name in unpack edit_title repack wolfx pro inspect dump_text save; do
+            clang -std=c17 -Wall -Wextra -Werror -I "$RUNNER_TEMP" -I capi/examples "capi/examples/$name.c" capi/examples/yyjson/yyjson.c "$out/release/libfenriir.a" -lpthread -ldl -lm -o "$out/$name"
+          done
+          cargo build --locked -p fenriir --all-features --examples
+          rust=target/debug/examples
+          "$rust/primitives"
+          "$rust/basic" "$game/Data.wolf" "$RUNNER_TEMP/rust-basic.wolf"
+          "$rust/fixture_check" "$game"
+          "$rust/to_json" "$game/Data.wolf" "$RUNNER_TEMP/rust.json"
+          "$rust/unpack" "$game" "$RUNNER_TEMP/unpacked-rust"
+          "$rust/edit_title" fuzz/seeds/Game.dat "$RUNNER_TEMP/title-rust.dat"
+          "$rust/repack" "$game/Data.wolf" example.bin fuzz/seeds/Game.dat "$RUNNER_TEMP/repack-rust.wolf"
+          "$rust/inspect" "$game"
+          "$rust/dump_text" "$game"
+          "$rust/save" fuzz/seeds/SaveData01.sav
+          "$rust/pro" "$RUNNER_TEMP/Game.wolf" "$RUNNER_TEMP/BasicData.wolf"
+          "$out/pro" "$RUNNER_TEMP/Game.wolf" "$RUNNER_TEMP/BasicData.wolf"
+          node wasm/examples/pro.mjs "$RUNNER_TEMP/Game.wolf" "$RUNNER_TEMP/BasicData.wolf"
+          "$rust/wolfx" "$game" fuzz/seeds/x.wolfx "$RUNNER_TEMP/asset-rust"
+          "$out/wolfx" "$game" fuzz/seeds/x.wolfx "$RUNNER_TEMP/asset-c"
+          node wasm/examples/wolfx.mjs "$game/Data.wolf" fuzz/seeds/x.wolfx "$RUNNER_TEMP/asset-node"
+          cmp "$RUNNER_TEMP/asset-rust" "$RUNNER_TEMP/asset-c"
+          cmp "$RUNNER_TEMP/asset-rust" "$RUNNER_TEMP/asset-node"
+          "$out/unpack" "$game" "$RUNNER_TEMP/unpacked-c"
+          "$out/edit_title" fuzz/seeds/Game.dat "$RUNNER_TEMP/title-c.dat"
+          "$out/repack" "$game/Data.wolf" example.bin fuzz/seeds/Game.dat "$RUNNER_TEMP/repack-c.wolf"
+          "$out/save" fuzz/seeds/SaveData01.sav
+          "$out/inspect" "$game"
+          "$out/dump_text" "$game"
+          clang -std=c17 -Wall -Wextra -Werror -I "$RUNNER_TEMP" -I capi/examples tools/pack_fixtures.c "$out/release/libfenriir.a" -lpthread -ldl -lm -o "$out/pack_fixtures"
+          "$out/pack_fixtures" "$RUNNER_TEMP/pack-c"
+          node wasm/examples/unpack.mjs "$game/Data.wolf" "$RUNNER_TEMP/unpacked-node"
+          node wasm/examples/edit_title.mjs fuzz/seeds/Game.dat "$RUNNER_TEMP/title-node.dat"
+          node wasm/examples/repack.mjs "$game/Data.wolf" example.bin fuzz/seeds/Game.dat "$RUNNER_TEMP/repack-node.wolf"
+          node wasm/examples/inspect.mjs "$game/Data.wolf"
+          node wasm/examples/save.mjs fuzz/seeds/SaveData01.sav
+          node wasm/examples/dump_text.mjs "$game/Data.wolf"
+          node tools/pack_fixtures.mjs "$RUNNER_TEMP/pack-node"
+          cmp "$RUNNER_TEMP/title-c.dat" "$RUNNER_TEMP/title-node.dat"
+          cmp "$RUNNER_TEMP/repack-c.wolf" "$RUNNER_TEMP/repack-node.wolf"
+          for generation in 5 6 8; do
+            cmp "fixtures/pack_v$generation.bin" "$RUNNER_TEMP/pack-c/pack_v$generation.bin"
+            cmp "fixtures/pack_v$generation.bin" "$RUNNER_TEMP/pack-node/pack_v$generation.bin"
+          done
+
+  # The twice-weekly schedule lives in fuzz.yml, so that pushes here never queue behind or cancel it.
+  fuzz:
+    if: github.event_name != 'schedule'
+    uses: ./.github/workflows/fuzz.yml
+    with:
+      seconds: 60
 
   docs:
     name: Rustdoc (${{ matrix.features || 'default' }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -198,6 +439,7 @@ jobs:
   capi-docs:
     name: C binding docs (${{ matrix.features || 'default' }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -217,6 +459,7 @@ jobs:
   wasm-docs:
     name: Wasm binding docs (${{ matrix.features || 'default' }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -232,7 +475,7 @@ jobs:
           toolchain: stable
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo doc --locked --no-deps --target wasm32-unknown-unknown -p fenriir-wasm ${{ matrix.features }}
+      - run: cargo doc --locked --no-deps --target-dir target/wasm-docs --target wasm32-unknown-unknown -p fenriir-wasm ${{ matrix.features }}
 
   lint:
     runs-on: ubuntu-24.04
@@ -255,9 +498,16 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --locked -p fenriir --lib --all-features -- -D warnings
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo package --locked -p fenriir
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: ${{ env.NIGHTLY }}
+      - name: Check Python coverage of the public Rust API
+        run: |
+          cargo rustdoc --locked -p fenriir --lib --all-features -- -Z unstable-options --output-format json
+          python3 python/tests/api.py target/doc/fenriir.json
 
   features:
     runs-on: ubuntu-24.04
@@ -273,9 +523,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -p fenriir --no-default-features --features std
       - run: cargo test --locked -p fenriir --no-default-features --features serde
-      - run: cargo check --locked -p fenriir --no-default-features
-      - run: cargo check --locked -p fenriir --no-default-features --features serde --target thumbv7m-none-eabi
+      - run: cargo check --locked --all-targets -p fenriir --no-default-features
+      - run: cargo test --locked -p fenriir --no-default-features --lib
+      - run: cargo check --locked -p fenriir --lib --no-default-features --features serde --target thumbv7m-none-eabi
       - run: cargo build --locked -p fenriir-capi --lib --no-default-features --target thumbv7m-none-eabi
+        env:
+          # No unwinder on this target.
+          CARGO_PROFILE_DEV_PANIC: abort
       - run: cargo check --locked --all-targets -p fenriir --no-default-features --features std
 
   msrv:
@@ -290,24 +544,26 @@ jobs:
           toolchain: '1.88'
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --locked --lib -p fenriir -p fenriir-capi --all-features
+      - run: cargo check --locked --lib -p fenriir -p fenriir-capi -p fenriir-python --all-features
       - run: cargo check --locked --lib -p fenriir --no-default-features
       - run: cargo check --locked --release --lib -p fenriir-capi --no-default-features
       - run: cargo check --locked --lib -p fenriir-wasm --target wasm32-unknown-unknown --all-features
 
   miri:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.NIGHTLY }}
           components: miri
       - uses: Swatinem/rust-cache@v2
-      - run: cargo miri test --locked --all-features --lib -p fenriir -p fenriir-capi
+      - run: cargo miri setup
+      - run: MIRIFLAGS=-Zmiri-disable-isolation cargo miri test --locked --all-features --lib -p fenriir -p fenriir-capi
       - run: cargo miri test --locked --all-features -p fenriir --test malformed
       - run: cargo miri test --locked --all-features -p fenriir-capi --test smoke
 
@@ -320,6 +576,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.NIGHTLY }}
@@ -328,11 +585,12 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cbindgen
-      - env:
-          # `-Zbuild-std` rebuilds std under the dev profile, which is `panic = "abort"`, and the test harness needs unwinding.
-          CARGO_PROFILE_DEV_PANIC: unwind
-        run: cargo test --locked -Zbuild-std --target x86_64-unknown-linux-gnu --all-features --tests -p fenriir -p fenriir-capi
+      - run: sudo apt-get update && sudo apt-get install -y clang
+      - run: cargo test --locked -Zbuild-std --target x86_64-unknown-linux-gnu --all-features --tests -p fenriir -p fenriir-capi
       - name: C test under AddressSanitizer
+        env:
+          # The C library aborts on panic.
+          CARGO_PROFILE_DEV_PANIC: abort
         run: |
           cargo build --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p fenriir-capi
           mkdir -p target/capi/fenriir
@@ -340,7 +598,7 @@ jobs:
           clang -std=c11 -Wall -Wextra -Werror -fsanitize=address -Itarget/capi capi/tests/c_api.c target/x86_64-unknown-linux-gnu/debug/libfenriir.a -lpthread -ldl -lm -o target/capi/c_api_asan
           target/capi/c_api_asan
           cargo build --release -Zbuild-std=core,alloc --locked --target x86_64-unknown-linux-gnu --no-default-features --features lz4-exact -p fenriir-capi --target-dir target/nostd-asan
-          clang -std=c11 -Wall -Wextra -Werror -fsanitize=address -Itarget/capi capi/tests/c_api.c target/nostd-asan/x86_64-unknown-linux-gnu/release/libfenriir.a -lpthread -ldl -lm -o target/capi/c_api_nostd_asan
+          clang -std=c11 -Wall -Wextra -Werror -fsanitize=address -Itarget/capi capi/tests/c_api.c target/nostd-asan/x86_64-unknown-linux-gnu/release/libfenriir.a -o target/capi/c_api_nostd_asan
           target/capi/c_api_nostd_asan
 
   tsan:
@@ -348,23 +606,17 @@ jobs:
     timeout-minutes: 35
     env:
       RUSTFLAGS: -Zsanitizer=thread
-      CARGO_PROFILE_DEV_PANIC: unwind
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - run: echo "NIGHTLY=$(cat .github/nightly)" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: ${{ env.NIGHTLY }}
           components: rust-src
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --locked -Zbuild-std --target x86_64-unknown-linux-gnu -p fenriir-capi --test game the_last_error_message_belongs_to_the_calling_thread -- --exact
-
-  fuzz:
-    if: github.event_name != 'schedule'
-    uses: ./.github/workflows/fuzz.yml
-    with:
-      seconds: 60
 
   examples:
     runs-on: ubuntu-24.04
@@ -377,7 +629,7 @@ jobs:
         with:
           toolchain: stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --locked -p fenriir --all-features --examples
+      - run: cargo build --locked -p fenriir --all-features --example pack_fixtures
       - shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/fenriir-examples/fixtures"
@@ -415,6 +667,12 @@ jobs:
             libs: fenriir.dll fenriir.dll.lib fenriir.lib fenriir.pdb
             flags: "--no-default-features --features lz4-exact"
     steps:
+      - uses: ilammy/msvc-dev-cmd@v1
+        if: runner.os == 'Windows'
+      - name: Use the MSVC link.exe
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$((Get-Command link.exe -CommandType Application | Select-Object -First 1).Source)" >> $env:GITHUB_ENV
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -430,12 +688,12 @@ jobs:
         shell: bash
         run: |
           mkdir -p stage/include/fenriir stage/lib
-          cbindgen --config capi/cbindgen.toml --output stage/include/fenriir/fenriir.h capi
+          cbindgen --config capi/cbindgen.toml --crate fenriir-capi --output stage/include/fenriir/fenriir.h
           for lib in ${{ matrix.libs }}; do cp "target/dist/$lib" stage/lib/; done
-          cp LICENSE.md stage/
-          tar -czf "fenriir-${{ matrix.target }}-${{ matrix.variant }}.tar.gz" -C stage .
+          cp LICENSE.md LICENSE-UberWolf LICENSE-WolfSave stage/
+          tar -czf "fenriir-${{ matrix.variant }}-${{ matrix.target }}.tar.gz" -C stage .
       - uses: actions/upload-artifact@v7
         with:
-          name: dist-${{ matrix.target }}-${{ matrix.variant }}
-          path: fenriir-${{ matrix.target }}-${{ matrix.variant }}.tar.gz
+          name: dist-${{ matrix.variant }}-${{ matrix.target }}
+          path: fenriir-${{ matrix.variant }}-${{ matrix.target }}.tar.gz
           if-no-files-found: error

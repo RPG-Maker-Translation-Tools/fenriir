@@ -1,10 +1,3 @@
-//! Archives, through the wasm API: opening, reading, repacking, building, and detecting keys.
-#![allow(
-    clippy::assert_is_empty,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "Fixtures use bounded values, intentional wire bytes and descriptive format names."
-)]
 #![cfg(target_arch = "wasm32")]
 
 mod common;
@@ -144,7 +137,7 @@ fn detection_tells_known_keys_from_custom_ones_and_refuses_the_rest() {
     assert_eq!(
         code_of(Archive::new(
             wolf_archive(0x14B),
-            Some(js_sys::Array::of1(&JsValue::from(1)))
+            Some(JsValue::from(js_sys::Array::of1(&JsValue::from(1))).unchecked_into()),
         )),
         "InvalidArgument"
     );
@@ -303,4 +296,9 @@ fn read_strips_wolfs_anti_extraction_notice_and_read_raw_keeps_it_so_a_repack_is
     }
 
     assert_eq!(archive.rebuild().unwrap().finish().unwrap(), bytes);
+}
+
+#[wasm_bindgen_test]
+fn the_version_is_the_crates() {
+    assert_eq!(fenriir_wasm::version(), env!("CARGO_PKG_VERSION"));
 }

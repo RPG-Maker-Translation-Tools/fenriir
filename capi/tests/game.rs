@@ -1,12 +1,3 @@
-//! A game folder, through the C API: opening it, reading its data files, extracting it, Wolf Pro.
-#![allow(
-    clippy::assert_is_empty,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::too_many_lines,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 #![cfg(feature = "std")]
 
 mod common;
@@ -229,6 +220,7 @@ fn an_archive_file_is_read_with_its_key() {
         let mut key = FenriirBuffer {
             data: ptr::null_mut(),
             len: 0,
+            capacity: 0,
         };
         let bytes = take(fenriir_read_archive(
             path.as_ptr(),
@@ -255,6 +247,78 @@ fn an_archive_file_is_read_with_its_key() {
             .is_empty()
         );
         assert_eq!(error, FenriirError::Io);
+
+        // Non-empty `extra_keys` opens a custom-keyed archive.
+        let mut builder =
+            fenriir_core::dxa::builder::Builder::new(fenriir_core::dxa::header::Generation::V8).key(b"custom-capi-key");
+        builder.insert(b"hello.txt", b"world".to_vec()).unwrap();
+        let custom_dir = TempDir::new("read_archive_custom");
+        std::fs::write(custom_dir.path().join("Data.wolf"), builder.finish().unwrap()).unwrap();
+        let custom_path = custom_dir.c_path("Data.wolf");
+        let extra = b"custom-capi-key";
+        let extra_ptrs = [extra.as_ptr()];
+        let extra_lens = [extra.len()];
+        let mut custom_key = FenriirBuffer {
+            data: ptr::null_mut(),
+            len: 0,
+            capacity: 0,
+        };
+        let custom_bytes = take(fenriir_read_archive(
+            custom_path.as_ptr(),
+            extra_ptrs.as_ptr(),
+            extra_lens.as_ptr(),
+            1,
+            &raw mut custom_key,
+            &raw mut error,
+        ));
+        assert_eq!(error, FenriirError::Ok);
+        assert!(!custom_bytes.is_empty());
+        assert_eq!(take(custom_key), extra);
+    }
+}
+
+#[test]
+fn extracting_two_entries_with_colliding_names_returns_collision() {
+    use fenriir_core::dxa::builder::{Builder, File, Node};
+    use fenriir_core::dxa::header::Generation;
+
+    let mut builder = Builder::new(Generation::V8).key(b"collision-key");
+    builder.root.children.push(Node::File(File {
+        name: b"dup.txt".to_vec(),
+        attributes: 0,
+        time: [0; 3],
+        data: b"one".to_vec(),
+    }));
+    builder.root.children.push(Node::File(File {
+        name: b"DUP.txt".to_vec(),
+        attributes: 0,
+        time: [0; 3],
+        data: b"two".to_vec(),
+    }));
+
+    let dir = TempDir::new("extract_collision");
+    std::fs::write(dir.path().join("Data.wolf"), builder.finish().unwrap()).unwrap();
+    let out = TempDir::new("extract_collision_out");
+
+    unsafe {
+        let game = open(&dir);
+        let mut error = slot();
+        let mut count = 0;
+        let out_dir = out.c_path("extracted");
+        let extra = b"collision-key";
+        let extra_ptrs = [extra.as_ptr()];
+        let extra_lens = [extra.len()];
+        assert!(!fenriir_game_extract_all(
+            game,
+            out_dir.as_ptr(),
+            extra_ptrs.as_ptr(),
+            extra_lens.as_ptr(),
+            1,
+            &raw mut count,
+            &raw mut error,
+        ));
+        assert_eq!(error, FenriirError::Collision);
+        fenriir_game_free(game);
     }
 }
 
@@ -278,7 +342,15 @@ fn a_directory_that_is_not_a_game_is_refused_with_a_message() {
 
         let not_utf8 = CString::new(vec![0xFFu8, 0xFE]).unwrap();
         assert!(fenriir_game_open(not_utf8.as_ptr(), &raw mut error).is_null());
-        assert_eq!(error, FenriirError::InvalidArgument);
+        // Unix paths are any bytes, so this is a folder that is not there; elsewhere it is not text.
+        assert_eq!(
+            error,
+            if cfg!(unix) {
+                FenriirError::NotAGame
+            } else {
+                FenriirError::InvalidArgument
+            }
+        );
     }
 }
 
@@ -324,12 +396,23 @@ fn entry_names_are_classified_and_projects_paired_by_wolfs_own_rules() {
         assert_eq!(class("BasicData/SysDataBaseBasic.dat"), -1);
         assert_eq!(class("BasicData/icon000.png"), -1);
         assert_eq!(fenriir_classify(ptr::null(), 0), -1);
+        // Shift-JIS trail byte 0x5C must not act as a separator before `Game.dat`.
+        assert_eq!(fenriir_classify(b"\x95\\Game.dat".as_ptr(), 10), -1);
+        assert_eq!(
+            fenriir_classify(b"\x95\\\\Game.dat".as_ptr(), 11),
+            FenriirFileType::GameDat as i32
+        );
 
         let mut error = slot();
         let name = "BasicData/DataBase.dat";
         assert_eq!(
             take(fenriir_project_name(name.as_ptr(), name.len(), &raw mut error)),
             b"BasicData/DataBase.project"
+        );
+        let sjis = b"\x95\\DataBase.dat";
+        assert_eq!(
+            take(fenriir_project_name(sjis.as_ptr(), sjis.len(), &raw mut error)),
+            b"\x95\\DataBase.project"
         );
 
         let carrier = |path: &str| fenriir_is_carrier(CString::new(path).unwrap().as_ptr());
@@ -375,6 +458,7 @@ fn the_version_and_error_names_are_readable() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn game_error_mappings_and_null_or_out_of_range_checks() {
     use fenriir_core::dxa::{builder::Builder, header::Generation};
 

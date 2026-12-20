@@ -1,9 +1,7 @@
-//! The filesystem-level API's self-contained parts: what counts as a game, and which entries Wolf
-//! treats as data files. Running the whole thing over a real game is `tests/real_game.rs`.
 #![cfg(feature = "std")]
 
 use fenriir::{
-    game::{self, Game},
+    game::{self, DataFiles, Game},
     rpg::coder::FileType,
 };
 
@@ -41,10 +39,6 @@ fn project_name_pairs_a_dat_with_its_project() {
 }
 
 #[test]
-#[allow(
-    clippy::assert_is_empty,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
 fn data_files_decode_all_and_parse_database_and_game_dat() {
     let dir = std::env::temp_dir().join("fenriir_game_decode_test");
     let _ = std::fs::remove_dir_all(&dir);
@@ -80,6 +74,17 @@ fn data_files_decode_all_and_parse_database_and_game_dat() {
     let tileset = decoded.iter().find(|f| f.file_type == FileType::TileSetData).unwrap();
     assert!(!tileset.decoded.is_pro());
 
+    // `decode_file` applies the same project-key pairing and tileset fallback, one file at a time.
+    for (index, file) in decoded.iter().enumerate() {
+        let single = game::decode_file(data_files.raw(), index).unwrap();
+        assert_eq!(single.bytes(), file.decoded.bytes(), "{}", file.name);
+        assert_eq!(single.is_pro(), file.decoded.is_pro(), "{}", file.name);
+    }
+    assert!(matches!(
+        game::decode_file(data_files.raw(), decoded.len()),
+        Err(fenriir::error::WolfError::Invalid { .. })
+    ));
+
     let dat = decoded.iter().find(|f| f.file_type == FileType::DataBase).unwrap();
     let proj = decoded.iter().find(|f| f.file_type == FileType::Project).unwrap();
     let parsed_db = game::parse_database(dat.name, &dat.decoded, &proj.decoded).unwrap();
@@ -89,4 +94,99 @@ fn data_files_decode_all_and_parse_database_and_game_dat() {
     assert!(game::parse_game_dat(game_dat.name, &game_dat.decoded).is_err());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn data_files_in_memory_replace_by_name_and_ignore_broken_databases_for_wolfx() {
+    let seed = |name| std::fs::read(format!("{}/fuzz/seeds/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let mut files = DataFiles::new();
+    assert!(files.add("MapData\\Map001.mps", vec![0]));
+    assert!(files.add("mapdata/map001.mps", seed("map.mps")));
+    assert!(files.add("BasicData/DataBase.dat", vec![1]));
+    assert!(!files.add("notes.txt", Vec::new()));
+    assert_eq!(files.raw().len(), 2);
+    assert!(files.wolfx_dictionary().is_ok());
+    assert!(files.decode_database(0).is_none());
+}
+
+#[test]
+fn data_files_keep_names_sorted_and_let_archives_beat_loose_files() {
+    use fenriir::dxa::{builder::Builder, detect, header::Generation};
+
+    let names = |files: &DataFiles| files.raw().iter().map(|(name, ..)| name.clone()).collect::<Vec<_>>();
+
+    let mut files = DataFiles::new();
+    assert!(files.add("MapData\\b.mps", vec![1]));
+    assert!(files.add("MapData/a.mps", vec![2]));
+    assert!(!files.add("readme.txt", vec![3]), "only data files are kept");
+    // Same name ignoring case: replaced in place, under the new spelling.
+    assert!(files.add("mapdata/A.MPS", vec![4]));
+    assert_eq!(names(&files), ["MapData/b.mps", "mapdata/A.MPS"]);
+    assert_eq!(files.raw().len(), 2);
+
+    let mut builder = Builder::new(Generation::V8).key(b"k");
+    builder.insert(b"A.mps", vec![9]).unwrap();
+    builder.insert(b"c.mps", vec![8]).unwrap();
+    builder.insert(b"x.png", vec![7]).unwrap();
+    let bytes = builder.finish().unwrap();
+    let (archive, _) = detect::open(&bytes, &[b"k"]).unwrap();
+
+    assert_eq!(
+        files.add_archive(&archive, Some("MapData")).unwrap(),
+        2,
+        "the png is no data file"
+    );
+    assert_eq!(files.raw().len(), 3);
+    let held = |files: &DataFiles, name: &str| {
+        files
+            .raw()
+            .iter()
+            .find(|(have, ..)| have.eq_ignore_ascii_case(name))
+            .map(|file| file.2.clone())
+    };
+    assert_eq!(
+        held(&files, "MapData/a.mps"),
+        Some(vec![9]),
+        "the archive replaced the loose file"
+    );
+    assert_eq!(held(&files, "MapData/c.mps"), Some(vec![8]));
+
+    assert!(
+        !files.add("MAPDATA/a.mps", vec![5]),
+        "a loose file does not replace an archive's"
+    );
+    assert_eq!(held(&files, "MapData/a.mps"), Some(vec![9]));
+    assert!(
+        files.raw().windows(2).all(|pair| pair[0].0 <= pair[1].0),
+        "sorted by name"
+    );
+}
+
+#[test]
+fn add_archive_refuses_two_data_files_that_differ_only_in_case() {
+    use fenriir::dxa::{
+        builder::{Builder, Dir, File, Node},
+        detect,
+        header::Generation,
+    };
+
+    let file = |name: &[u8]| {
+        Node::File(File {
+            name: name.to_vec(),
+            attributes: 0,
+            time: [0; 3],
+            data: vec![1],
+        })
+    };
+    let mut builder = Builder::new(Generation::V8).key(b"k");
+    builder.set_root(Dir {
+        children: vec![file(b"a.mps"), file(b"A.MPS")],
+        ..Dir::default()
+    });
+    let bytes = builder.finish().unwrap();
+    let (archive, _) = detect::open(&bytes, &[b"k"]).unwrap();
+
+    let mut files = DataFiles::new();
+    assert!(files.add_archive(&archive, None).is_err());
+    assert!(files.raw().is_empty(), "nothing is added");
 }

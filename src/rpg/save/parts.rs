@@ -1,10 +1,14 @@
-//! The records a save is made of, in file order.
+//! Inspect the numbered records in a [`Save`](super::Save). Keep unfamiliar
+//! fields intact when editing. For named game values, see [`variables`](super::variables).
 //!
-//! Almost none of these have a known meaning. They are named after the numbers they were found
-//! under - `v3_21` is a run of 19 `u32`s, the 3rd to the 21st the game reads - which is what
-//! Sinflower's WolfSave called them, and what to rename once one is understood. Where a field
-//! only exists from some file version on, the condition says which; it is left at its default in
-//! a save from before that.
+//! ```no_run
+//! use fenriir::rpg::save::Save;
+//!
+//! let bytes = std::fs::read("Save/Save01.sav")?;
+//! let save = Save::parse(&bytes)?;
+//! println!("{} records in part 5", save.part5.items.len());
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
 
 use super::wire::{Block, List8, List16, List32, Text16, Text32, Wire, wire_struct};
 use crate::{

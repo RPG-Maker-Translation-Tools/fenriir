@@ -1,11 +1,3 @@
-//! Data files, through the wasm API: decoding, parsing into objects and dumping them back, and
-//! putting the encryption and compression back on.
-#![allow(
-    clippy::assert_is_empty,
-    clippy::cast_possible_truncation,
-    clippy::cast_sign_loss,
-    reason = "Fixtures use bounded values, intentional wire bytes and descriptive format names."
-)]
 #![cfg(target_arch = "wasm32")]
 
 mod common;
@@ -16,8 +8,9 @@ use fenriir_wasm::{
     Decoded, FileType, command_kind_name, decode, dump, dump_database_dat, dump_database_project, magic, parse,
     parse_database, project_key,
 };
+use fenriir_wasm::{dump_save, parse_save, save_payload};
 use js_sys::{JSON, Object};
-use wasm_bindgen::JsValue;
+use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::wasm_bindgen_test;
 
 fn json(value: &JsValue) -> String {
@@ -25,16 +18,13 @@ fn json(value: &JsValue) -> String {
 }
 
 /// An options object with these flags.
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "The helper supplies the optional argument type expected by the bindings."
-)]
-fn options(flags: &[(&str, bool)]) -> Option<JsValue> {
+#[allow(clippy::unnecessary_wraps)]
+fn options(flags: &[(&str, bool)]) -> Option<fenriir_wasm::DumpOptionsParam> {
     let object = Object::new();
     for (name, value) in flags {
         set(&object, name, &JsValue::from_bool(*value));
     }
-    Some(object.into())
+    Some(JsValue::from(object).unchecked_into())
 }
 
 /// An old map under a Wolf 2.x crypt header whose second byte is the Wolf Pro marker without being
@@ -123,7 +113,7 @@ fn a_database_is_parsed_from_both_halves_and_dumped_back_into_both() {
 
     // The same thing from the decoded halves.
     let dat_decoded = Decoded::new(&dat, FileType::DataBase, None).unwrap();
-    let project_decoded = Decoded::new(&project, FileType::Project, dat_decoded.proj_key_js().map(u32::from)).unwrap();
+    let project_decoded = Decoded::new(&project, FileType::Project, dat_decoded.proj_key_js().map(f64::from)).unwrap();
     assert_eq!(
         json(&Decoded::parse_database(&dat_decoded, &project_decoded).unwrap()),
         json(&object)
@@ -167,6 +157,11 @@ fn what_cannot_be_parsed_alone_or_at_all_is_refused() {
         code_of(Decoded::new(&dat, FileType::DataBase, None).unwrap().commands()),
         "OutOfRange"
     );
+    let dec_dat = Decoded::new(&dat, FileType::DataBase, None).unwrap();
+    let dec_proj = Decoded::new(&database.dump_project(), FileType::Project, None).unwrap();
+    let dec_map = Decoded::new(&a_map(false).dump(), FileType::Map, None).unwrap();
+    assert_eq!(code_of(Decoded::parse_database(&dec_dat, &dec_dat)), "OutOfRange");
+    assert_eq!(code_of(Decoded::parse_database(&dec_map, &dec_proj)), "OutOfRange");
 
     // Garbage is a data-file error, and an object of the wrong shape a model error.
     assert!(code_of(parse(b"this is not a map at all", FileType::Map)).starts_with("Wolf"));
@@ -240,14 +235,18 @@ fn a_misspelt_or_ill_typed_option_is_an_error_and_not_a_quiet_default() {
         "Model"
     );
     assert_eq!(
-        code_of(dump(object.clone(), FileType::Map, Some(JsValue::from(3)))),
+        code_of(dump(
+            object.clone(),
+            FileType::Map,
+            Some(JsValue::from(3).unchecked_into())
+        )),
         "Model"
     );
 
     // Nothing at all is the defaults.
     assert!(dump(object.clone(), FileType::Map, None).is_ok());
-    assert!(dump(object.clone(), FileType::Map, Some(JsValue::UNDEFINED)).is_ok());
-    assert!(dump(object, FileType::Map, Some(JsValue::NULL)).is_ok());
+    assert!(dump(object.clone(), FileType::Map, Some(JsValue::UNDEFINED.unchecked_into())).is_ok());
+    assert!(dump(object, FileType::Map, Some(JsValue::NULL.unchecked_into())).is_ok());
 }
 
 #[wasm_bindgen_test]
@@ -333,9 +332,20 @@ fn a_project_key_outside_sixteen_bits_is_refused_not_wrapped() {
     let (raw, _) = an_old_encrypted_map();
 
     assert_eq!(
-        code_of(Decoded::new(&raw, FileType::Map, Some(70_000))),
+        code_of(Decoded::new(&raw, FileType::Map, Some(70_000.0))),
         "InvalidArgument"
     );
-    assert_eq!(code_of(decode(&raw, FileType::Map, Some(u32::MAX))), "InvalidArgument");
-    assert!(Decoded::new(&raw, FileType::Map, Some(65_535)).is_ok());
+    assert_eq!(
+        code_of(decode(&raw, FileType::Map, Some(f64::from(u32::MAX)))),
+        "InvalidArgument"
+    );
+    assert!(Decoded::new(&raw, FileType::Map, Some(65_535.0)).is_ok());
+}
+
+#[wasm_bindgen_test]
+fn a_save_round_trips_through_its_object() {
+    let raw = include_bytes!("../../fuzz/seeds/SaveData01.sav");
+    let save = parse_save(raw).expect("parsing the save");
+    assert_eq!(dump_save(save).expect("dumping the save"), raw);
+    assert!(!save_payload(raw).expect("decrypting the save").is_empty());
 }

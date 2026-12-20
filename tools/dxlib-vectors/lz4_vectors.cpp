@@ -3,40 +3,8 @@
 //
 // Build: see build.lua. Run from the repo root; writes into fixtures/.
 
+#include "common.hpp"
 #include <lz4/lz4.h>
-
-#include <cstdint>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <vector>
-
-namespace {
-// The two samples the DXA codec vectors use, plus the shapes an LZ4 matcher gets wrong most
-// easily: a run shorter than the minimum match, one long run, and the empty input.
-std::vector<uint8_t> fill(std::size_t len, uint32_t seed) {
-    std::vector<uint8_t> v(len);
-    uint32_t s = seed;
-    for (auto& b : v) {
-        s = s * 1103515245u + 12345u;
-        b = static_cast<uint8_t>(s >> 16);
-    }
-    return v;
-}
-
-std::vector<uint8_t> repetitive(std::size_t len) {
-    static const char* pattern = "WOLF RPG Editor data block; ";
-    std::vector<uint8_t> v(len);
-    for (std::size_t i = 0; i < len; i++)
-        v[i] = static_cast<uint8_t>(pattern[i % std::strlen(pattern)]);
-    return v;
-}
-
-void put32(std::vector<uint8_t>& out, uint32_t v) {
-    for (int i = 0; i < 4; i++)
-        out.push_back(static_cast<uint8_t>(v >> (i * 8)));
-}
-}  // namespace
 
 int main() {
     struct Sample {

@@ -1,15 +1,10 @@
 //! Error codes - one for every variant the Rust crate can fail with - and the text behind them.
+//!
+//! ```c
+//! if (error != FENRIIR_ERROR_OK) puts(fenriir_error_name(error));
+//! ```
 
-#![allow(
-    clippy::must_use_candidate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-#![allow(
-    clippy::redundant_pub_crate,
-    reason = "Keep the existing explicit API and format-oriented organization."
-)]
-use alloc::string::String;
-use core::{ffi::c_char, fmt::Display};
+use core::ffi::{CStr, c_char};
 use fenriir_core::error::{DxaError, ProError, WolfError, WolfxError};
 
 /// What went wrong, or [`FenriirError::Ok`].
@@ -78,38 +73,45 @@ pub enum FenriirError {
     Collision = 26,
 }
 
+/// Indexed by discriminant.
+const NAMES: [&CStr; 27] = [
+    c"ok",
+    c"null argument",
+    c"out of range",
+    c"invalid argument",
+    c"json",
+    c"io",
+    c"not a game",
+    c"unsafe path",
+    c"archive truncated",
+    c"archive corrupt",
+    c"archive bad magic",
+    c"archive unsupported version",
+    c"archive undecryptable",
+    c"data file bad magic",
+    c"data file truncated",
+    c"data file malformed",
+    c"data file decrypt",
+    c"data file trailing bytes",
+    c"not a wolfx file",
+    c"wolfx too short",
+    c"wolfx checksum mismatch",
+    c"wolfx no key",
+    c"pro carrier too small",
+    c"pro key recovery failed",
+    c"pro not protected",
+    c"pro not recoverable",
+    c"name collision",
+];
+
+// A variant added without a name would index past the table.
+const _: () = assert!(NAMES.len() == FenriirError::Collision as usize + 1);
+
 impl FenriirError {
     /// A short, stable name for the code.
-    pub const fn name(self) -> &'static core::ffi::CStr {
-        match self {
-            Self::Ok => c"ok",
-            Self::NullArgument => c"null argument",
-            Self::OutOfRange => c"out of range",
-            Self::InvalidArgument => c"invalid argument",
-            Self::Json => c"json",
-            Self::Io => c"io",
-            Self::NotAGame => c"not a game",
-            Self::UnsafePath => c"unsafe path",
-            Self::DxaTruncated => c"archive truncated",
-            Self::DxaCorrupt => c"archive corrupt",
-            Self::DxaBadMagic => c"archive bad magic",
-            Self::DxaUnsupportedVersion => c"archive unsupported version",
-            Self::DxaUndecryptable => c"archive undecryptable",
-            Self::WolfBadMagic => c"data file bad magic",
-            Self::WolfTruncated => c"data file truncated",
-            Self::WolfMalformed => c"data file malformed",
-            Self::WolfDecrypt => c"data file decrypt",
-            Self::WolfTrailingBytes => c"data file trailing bytes",
-            Self::WolfxNotWolfx => c"not a wolfx file",
-            Self::WolfxTooShort => c"wolfx too short",
-            Self::WolfxChecksumMismatch => c"wolfx checksum mismatch",
-            Self::WolfxNoKey => c"wolfx no key",
-            Self::ProCarrierTooSmall => c"pro carrier too small",
-            Self::ProKeyRecoveryFailed => c"pro key recovery failed",
-            Self::ProNotProtected => c"pro not protected",
-            Self::ProNotRecoverable => c"pro not recoverable",
-            Self::Collision => c"name collision",
-        }
+    #[must_use]
+    pub const fn name(self) -> &'static CStr {
+        NAMES[self as usize]
     }
 }
 
@@ -164,14 +166,23 @@ impl From<&ProError> for FenriirError {
 #[cfg(feature = "std")]
 mod last {
     use alloc::string::String;
-    use core::cell::RefCell;
+    use core::{
+        cell::RefCell,
+        fmt::{Display, Write},
+    };
 
     std::thread_local! {
         static LAST: RefCell<String> = const { RefCell::new(String::new()) };
     }
 
-    pub fn set(message: String) {
-        LAST.with(|last| *last.borrow_mut() = message);
+    /// Reuses the thread's buffer, so a failure allocates only when its text outgrows every earlier one.
+    pub fn set(message: &impl Display) {
+        LAST.with(|last| {
+            let mut last = last.borrow_mut();
+            last.clear();
+            // Writing to a `String` cannot fail.
+            let _ = write!(last, "{message}");
+        });
     }
 
     pub fn with<T>(read: impl FnOnce(&str) -> T) -> T {
@@ -181,17 +192,10 @@ mod last {
 
 /// Remember what went wrong on this thread, for [`fenriir_last_error_message`].
 ///
-/// Without `std` there is nowhere to keep it, so this does nothing.
-pub(crate) fn remember(message: String) {
-    #[cfg(feature = "std")]
+/// Without `std` there is nowhere to keep it, so this is only built with `std`.
+#[cfg(feature = "std")]
+pub fn remember(message: &impl core::fmt::Display) {
     last::set(message);
-    #[cfg(not(feature = "std"))]
-    drop(message);
-}
-
-/// The formatted text of a Rust error, for [`remember`].
-pub(crate) fn describe(error: &impl Display) -> String {
-    alloc::format!("{error}")
 }
 
 /// A short, stable name for an error code, as a NUL-terminated string that lives forever.
@@ -199,39 +203,10 @@ pub(crate) fn describe(error: &impl Display) -> String {
 /// Unknown values come back as `"unknown"`.
 #[unsafe(no_mangle)]
 pub extern "C" fn fenriir_error_name(error: i32) -> *const c_char {
-    const ALL: [FenriirError; 27] = [
-        FenriirError::Ok,
-        FenriirError::NullArgument,
-        FenriirError::OutOfRange,
-        FenriirError::InvalidArgument,
-        FenriirError::Json,
-        FenriirError::Io,
-        FenriirError::NotAGame,
-        FenriirError::UnsafePath,
-        FenriirError::DxaTruncated,
-        FenriirError::DxaCorrupt,
-        FenriirError::DxaBadMagic,
-        FenriirError::DxaUnsupportedVersion,
-        FenriirError::DxaUndecryptable,
-        FenriirError::WolfBadMagic,
-        FenriirError::WolfTruncated,
-        FenriirError::WolfMalformed,
-        FenriirError::WolfDecrypt,
-        FenriirError::WolfTrailingBytes,
-        FenriirError::WolfxNotWolfx,
-        FenriirError::WolfxTooShort,
-        FenriirError::WolfxChecksumMismatch,
-        FenriirError::WolfxNoKey,
-        FenriirError::ProCarrierTooSmall,
-        FenriirError::ProKeyRecoveryFailed,
-        FenriirError::ProNotProtected,
-        FenriirError::ProNotRecoverable,
-        FenriirError::Collision,
-    ];
-
-    ALL.iter()
-        .find(|code| **code as i32 == error)
-        .map_or(c"unknown", |code| code.name())
+    usize::try_from(error)
+        .ok()
+        .and_then(|index| NAMES.get(index))
+        .map_or(c"unknown", |name| name)
         .as_ptr()
 }
 
@@ -240,16 +215,16 @@ pub extern "C" fn fenriir_error_name(error: i32) -> *const c_char {
 ///
 /// The pointer is valid until the next failing call on this thread; copy it if you need it
 /// longer. Empty before any failure, and always empty in a build without `std`.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_last_error_message(out_len: *mut usize) -> *const u8 {
     #[cfg(feature = "std")]
-    let (ptr, len) = last::with(|message| (message.as_ptr(), message.len()));
+    let (ptr, len) = last::with(|message| {
+        if message.is_empty() {
+            (c"".as_ptr().cast::<u8>(), 0)
+        } else {
+            (message.as_ptr(), message.len())
+        }
+    });
     #[cfg(not(feature = "std"))]
     let (ptr, len) = (c"".as_ptr().cast::<u8>(), 0);
 

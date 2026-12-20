@@ -1,4 +1,9 @@
 //! Wolf Pro: the keys hidden in a game's own files, and undoing the protection on its data files.
+//!
+//! ```c
+//! FenriirProArchiveKey key;
+//! if (!fenriir_pro_dxarc_key(carrier, size, &key, &error)) puts(fenriir_error_name(error));
+//! ```
 
 use crate::{
     buffer::{FenriirBuffer, buffer_result, fail, fail_with, input, succeed},
@@ -75,23 +80,15 @@ impl From<&pro::ArchiveKey> for FenriirProArchiveKey {
 }
 
 /// Recover a Wolf Pro game's archive key from its carrier file - one of `Game`, `List`, `Data2`,
-/// `GameFile` or `BasicData2` (any extension) in the game's data folder. Open the game's other
+/// `GameFile` or `BasicData2` (any extension) in the game's data folder.
+///
+/// Open the game's other
 /// archives with the key buffer - the key string, then, when `has_pro_key`, a NUL and `pro_key` -
 /// through [`fenriir_archive_open_with_key`](crate::archive::fenriir_archive_open_with_key), or
 /// pass it to [`fenriir_archive_open`](crate::archive::fenriir_archive_open) as an extra key.
 ///
 /// Fills `out` and returns true on success.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
-#[allow(
-    clippy::too_long_first_doc_paragraph,
-    reason = "Keep the complete format and ownership contract together."
-)]
 pub unsafe extern "C" fn fenriir_pro_dxarc_key(
     carrier: *const u8,
     len: usize,
@@ -124,12 +121,6 @@ pub unsafe extern "C" fn fenriir_pro_dxarc_key(
 /// Wolf 3.5 stores only a hash of its key, which fails with
 /// [`FenriirError::ProNotRecoverable`]. Free the result with
 /// [`fenriir_buffer_free`](crate::buffer::fenriir_buffer_free).
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_pro_protection_key(
     game_dat: *const u8,
@@ -156,12 +147,6 @@ pub unsafe extern "C" fn fenriir_pro_protection_key(
 }
 
 /// Whether `key` looks like a real protection key rather than Wolf 3.5's "not possible" marker.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_pro_validate_protection_key(key: *const u8, len: usize) -> bool {
     if key.is_null() {
@@ -183,13 +168,18 @@ pub enum FenriirUnprotectKind {
     Other = 2,
 }
 
-const fn unprotect_kind(value: i32) -> Option<unprotect::Kind> {
-    match value {
-        0 => Some(unprotect::Kind::GameDat),
-        1 => Some(unprotect::Kind::CommonEvent),
-        2 => Some(unprotect::Kind::Other),
-        _ => None,
-    }
+/// Indexed by [`FenriirUnprotectKind`] discriminant.
+const UNPROTECT_KINDS: [unprotect::Kind; 3] = [
+    unprotect::Kind::GameDat,
+    unprotect::Kind::CommonEvent,
+    unprotect::Kind::Other,
+];
+
+fn unprotect_kind(value: i32) -> Option<unprotect::Kind> {
+    usize::try_from(value)
+        .ok()
+        .and_then(|index| UNPROTECT_KINDS.get(index))
+        .copied()
 }
 
 /// Pro v1: decrypt a data file, drop the embedded key, and put its real magic back.
@@ -200,12 +190,6 @@ const fn unprotect_kind(value: i32) -> Option<unprotect::Kind> {
 ///
 /// `kind` is a `FenriirUnprotectKind` value, taken as an `int32_t` so that an unknown one is an
 /// error rather than undefined behaviour.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_pro_unprotect_v1_dat(
     data: *const u8,
@@ -237,12 +221,6 @@ pub unsafe extern "C" fn fenriir_pro_unprotect_v1_dat(
 
 /// Pro v1: undo a `.project` file's XOR, given the seed its `.dat` yielded. Free the result with
 /// [`fenriir_buffer_free`](crate::buffer::fenriir_buffer_free).
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_pro_unprotect_v1_project(
     data: *const u8,
@@ -262,12 +240,6 @@ pub unsafe extern "C" fn fenriir_pro_unprotect_v1_project(
 
 /// Wolf 3.5: undo a `.project` file's XOR, which always uses seed zero. Free the result with
 /// [`fenriir_buffer_free`](crate::buffer::fenriir_buffer_free).
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_pro_unprotect_v35_project(
     data: *const u8,
@@ -290,17 +262,7 @@ pub unsafe extern "C" fn fenriir_pro_unprotect_v35_project(
 ///
 /// `file_type` is a `FenriirFileType` value, taken as an `int32_t` so that an unknown one is an
 /// error rather than undefined behaviour.
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
-#[allow(
-    clippy::too_long_first_doc_paragraph,
-    reason = "Keep the complete format and ownership contract together."
-)]
 pub unsafe extern "C" fn fenriir_pro_unprotect_v35_dat(
     data: *const u8,
     len: usize,
@@ -320,12 +282,6 @@ pub unsafe extern "C" fn fenriir_pro_unprotect_v35_dat(
 
 /// Rewrite the size field a `Game.dat` carries, after its length changed from `old_size`. Free the
 /// result with [`fenriir_buffer_free`](crate::buffer::fenriir_buffer_free).
-///
-/// # Safety
-///
-/// Every pointer argument must be valid for the access its type and any paired length imply, and a
-/// handle must have come from its matching constructor and not yet been freed. `error`, when
-/// non-null, must point to a writable `FenriirError`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fenriir_pro_game_dat_update_size(
     data: *const u8,
